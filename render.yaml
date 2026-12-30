@@ -1,0 +1,42 @@
+# Render Blueprint — Kovimera server (free tier).
+# Deploy: push this server folder as its own GitHub repo (render.yaml at the
+# repo root), then in Render: New > Blueprint > pick the repo. Render will
+# prompt for the `sync: false` values below — paste them from your notes /
+# Atlas; never commit real secrets to git.
+# If this folder lives inside a bigger repo instead, create the Web Service
+# manually with Root Directory = server and copy these settings.
+services:
+  - type: web
+    name: kovimera-server
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLIENT_URL
+        value: https://kovimera.craftdev.workers.dev
+      # Render generates a strong random JWT secret for you.
+      - key: JWT_SECRET
+        generateValue: true
+      # Prompted at deploy time (sync: false = not stored in this file).
+      # MONGODB_URI: free MongoDB Atlas connection string, e.g.
+      # mongodb+srv://<user>:<password>@<cluster>.mongodb.net/kovimera
+      # In Atlas > Network Access, allow 0.0.0.0/0 (Render free tier has no
+      # fixed outbound IP). Without MONGODB_URI the server runs in demo mode
+      # and all data resets on restart — fine for a test, not for launch.
+      - key: MONGODB_URI
+        sync: false
+      # Your real admin login (choose a strong password, keep it private).
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      # Password for the demo learner account's direct login. The one-click
+      # demo button stays public by design (learner role only, no admin).
+      - key: DEMO_PASSWORD
+        sync: false
+      # Optional, add manually in the Render dashboard if wanted:
+      # DEMO_EMAIL (default demo@kovimera.app), GEMINI_API_KEY, GEMINI_MODEL.

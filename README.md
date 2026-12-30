@@ -23,7 +23,8 @@ npm run dev     # node --watch index.js
 ```
 
 Default port: `5000` (override with `PORT`). Health check:
-`GET http://localhost:5000/api/health` → includes `"phase": 3`.
+`GET http://localhost:5000/health` (alias: `/api/health`) → includes
+`"phase": 3`.
 
 ## Demo mode (keyless, default)
 
@@ -48,8 +49,10 @@ revisions, 3 mistakes, 2 mentor endorsements, an 84-day activity history,
 a mentor chat mid-hint, completed interview practice, and a verifiable
 CSS Layout certificate (`KV-DEMO-CSS-2026` — try `GET /api/verify/KV-DEMO-CSS-2026`).
 Seed mentors are `sofia@kovimera.app` / `sofia1234` and
-`david@kovimera.app` / `david1234`; a pending mentor application from Priya
-is waiting in the admin queue.
+`david@kovimera.app` / `david1234` **locally only** — in production every
+fake seed user (Sofia, David, Liam, …) is seeded with a random unusable
+password, so the published seed passwords never work on a live deploy. A
+pending mentor application from Priya is waiting in the admin queue.
 
 ## MongoDB mode
 
@@ -63,16 +66,68 @@ content on first boot, and an existing Phase 1 or Phase 2 database is
 upgraded in place (new collections seeded, user fields backfilled).
 Routes behave identically in both modes.
 
-Environment variables (all optional):
+Environment variables (see [`.env.example`](./.env.example) for the full
+annotated list; all optional locally, several required for a real launch):
 
 | Variable      | Purpose                                                        |
 | ------------- | -------------------------------------------------------------- |
-| `PORT`        | Listen port (default `5000`)                                   |
-| `CLIENT_URL`  | Extra allowed CORS origin(s), comma-separated. Localhost any port is always allowed. |
-| `JWT_SECRET`  | Secret for signing auth tokens (set a long random value in production) |
-| `MONGODB_URI` | Enables MongoDB mode; unset = demo mode                        |
+| `PORT`        | Listen port (default `5000`; Render sets it automatically)     |
+| `NODE_ENV`    | `production` on the live host — enables the production guards below |
+| `CLIENT_URL`  | Extra allowed CORS origin(s), comma-separated. `https://kovimera.craftdev.workers.dev` and localhost any port are always allowed. |
+| `JWT_SECRET`  | Secret for signing auth tokens. **Required in production** (≥16 chars, use 32+ random); the server refuses to boot without it. Dev fallback exists for local only. |
+| `MONGODB_URI` | Enables MongoDB mode; unset = demo mode (in-memory, resets)    |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Admin account credentials. Set a real email + strong password in production; env stays authoritative across restarts. |
+| `DEMO_EMAIL` / `DEMO_PASSWORD` | Demo learner credentials (defaults `demo@kovimera.app` / `demo1234` locally). |
 | `GEMINI_API_KEY` | Optional. Enables the Gemini-backed AI mentor (hint mode); unset = guided rule-based hints |
 | `GEMINI_MODEL` | Gemini model name (default `gemini-2.5-flash`)               |
+
+## Deploy (free: Render + MongoDB Atlas)
+
+1. **Atlas**: create a free cluster + database user, then in
+   *Network Access* allow `0.0.0.0/0` (Render's free tier has no fixed
+   outbound IP). Copy the `mongodb+srv://…/kovimera` connection string.
+2. **GitHub**: push this `server/` folder as its own repo (so
+   [`render.yaml`](./render.yaml) sits at the repo root; `.gitignore`
+   already excludes `node_modules/` and `.env`).
+3. **Render**: *New → Blueprint* → pick the repo. It creates the free web
+   service (`npm install` / `npm start`, health check `/health`,
+   `NODE_ENV=production`, `CLIENT_URL` preset, `JWT_SECRET` auto-generated)
+   and prompts for `MONGODB_URI`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
+   `DEMO_PASSWORD`. Paste them there — never commit real secrets.
+4. First boot seeds the empty Atlas database with the demo content;
+   check `https://<your-service>.onrender.com/health` → `"mode":"mongo"`.
+   Free-tier note: the service sleeps when idle, so the first request
+   after a quiet spell takes ~30–60s to wake.
+
+If the server folder stays inside a bigger repo, create the Render Web
+Service manually with *Root Directory* = `server` and copy the settings
+from `render.yaml`.
+
+### Production security notes
+
+- **Demo account decision**: the one-click demo login
+  (`POST /api/auth/demo`) stays public by design so visitors can explore
+  instantly — it is a plain learner account with no admin powers.
+  `DEMO_PASSWORD` only guards direct email+password login to that account;
+  set it anyway. The account to protect is the admin: strong unique
+  `ADMIN_PASSWORD`, never shared.
+- Fake seed users (Sofia, David, …) get random unusable passwords in
+  production; if a database was seeded before this hardening, any seed
+  account still holding a known seed password is randomized on boot.
+  `ADMIN_*` / `DEMO_PASSWORD` env values are re-synced to the seeded
+  admin/demo accounts on every production boot, so rotating them on the
+  host + restarting works.
+- `NODE_ENV=production` without a strong `JWT_SECRET` fails boot with a
+  clear message instead of silently using the dev secret.
+- Production without `MONGODB_URI` still boots (demo mode) but logs a
+  loud warning: all data resets on restart/sleep-wake. Not a real launch.
+- A wrong `MONGODB_URI` fails boot within ~10s with a message pointing at
+  the URI/Atlas allowlist (no silent hang).
+- Auth endpoints (`login` / `register` / `demo`) are rate-limited per IP:
+  30 attempts per 15 minutes → `429` JSON. `trust proxy` is on so the
+  limit sees real client IPs behind Render. Security headers
+  (`nosniff`, frame `SAMEORIGIN`, referrer + permissions policies) are set
+  on every response and `x-powered-by` is disabled.
 
 ## API summary
 

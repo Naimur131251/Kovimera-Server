@@ -13,18 +13,6 @@
 // a talent directory, and Full-Stack Web Level 5.
 // ============================================================================
 
-// ----------------------------------------------------------------------------
-// 1. CONFIG — rename the product here and it changes everywhere.
-// ----------------------------------------------------------------------------
-const CONFIG = {
-  name: "Kovimera",
-  tagline: "LEARN · PROVE · RISE",
-  demoEmail: "demo@kovimera.app",
-  demoPassword: "demo1234",
-  adminEmail: "admin@kovimera.app",
-  adminPassword: "admin1234",
-};
-
 import express from "express";
 import cors from "cors";
 import bcrypt from "bcryptjs";
@@ -34,8 +22,36 @@ import { randomUUID } from "node:crypto";
 
 dotenv.config();
 
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const envOr = (key, fallback) => (process.env[key] || "").trim() || fallback;
+
+// ----------------------------------------------------------------------------
+// 1. CONFIG — rename the product here and it changes everywhere.
+// Demo/admin credentials come from the environment so a live deploy never
+// ships known passwords; the fallbacks below are for local/demo use only.
+// Set DEMO_EMAIL / DEMO_PASSWORD / ADMIN_EMAIL / ADMIN_PASSWORD on the host
+// (see .env.example / render.yaml).
+// ----------------------------------------------------------------------------
+const CONFIG = {
+  name: "Kovimera",
+  tagline: "LEARN · PROVE · RISE",
+  demoEmail: envOr("DEMO_EMAIL", "demo@kovimera.app").toLowerCase(),
+  demoPassword: envOr("DEMO_PASSWORD", "demo1234"),
+  adminEmail: envOr("ADMIN_EMAIL", "admin@kovimera.app").toLowerCase(),
+  adminPassword: envOr("ADMIN_PASSWORD", "admin1234"),
+};
+
 const PORT = Number(process.env.PORT) || 5000;
-const JWT_SECRET = process.env.JWT_SECRET || "kovimera-dev-secret-change-me";
+const DEV_JWT_SECRET = "kovimera-dev-secret-change-me";
+const JWT_SECRET = (process.env.JWT_SECRET || "").trim() || DEV_JWT_SECRET;
+if (IS_PRODUCTION && (JWT_SECRET === DEV_JWT_SECRET || JWT_SECRET.length < 16)) {
+  console.error(
+    `[${CONFIG.name}] FATAL: JWT_SECRET is missing or too short. ` +
+    "In production (NODE_ENV=production) set JWT_SECRET to a long random " +
+    "value (at least 16 characters, ideally 32+) in the host environment. " +
+    "Refusing to start with an insecure default.");
+  process.exit(1);
+}
 const MONGODB_URI = (process.env.MONGODB_URI || "").trim();
 const MODE = MONGODB_URI ? "mongo" : "demo";
 // Optional AI mentor brain. Without a key the mentor runs in guided
@@ -1512,6 +1528,13 @@ const hoursFromNow = (h) => new Date(Date.now() + h * 3600e3).toISOString();
 
 function seedData() {
   const hash = (pw) => bcrypt.hashSync(pw, 10);
+  // Fake seed users (Sofia, Liam, ...) exist for content, not for logging in.
+  // Locally they keep their known demo passwords; in production each gets a
+  // random unusable password so the published seed passwords never work live.
+  // Only the demo learner and the admin (credentials from env, above) can
+  // sign in on a production deploy.
+  const seedPassword = (known) =>
+    IS_PRODUCTION ? `${randomUUID()}-${randomUUID()}` : known;
   const skill = (name, score, conceptSlug) => ({ name, score, conceptSlug, verified: true });
   const project = (title, desc, tags, link = "") => ({ title, desc, tags, link });
 
@@ -1555,7 +1578,7 @@ function seedData() {
     },
     {
       id: "u_sofia", name: "Sofia Ramirez", username: "sofia", email: "sofia@kovimera.app",
-      passwordHash: hash("sofia1234"), role: "mentor",
+      passwordHash: hash(seedPassword("sofia1234")), role: "mentor",
       headline: "Senior frontend engineer · mentor", targetRole: "Frontend Lead",
       bio: "Ten years building web products. I review projects and answer CSS/React questions every weekday.",
       location: "Madrid, Spain", avatarColor: "#e11d63", verified: true,
@@ -1566,7 +1589,7 @@ function seedData() {
     },
     {
       id: "u_liam", name: "Liam O'Connor", username: "liam", email: "liam@kovimera.app",
-      passwordHash: hash("liam1234"), role: "learner",
+      passwordHash: hash(seedPassword("liam1234")), role: "learner",
       headline: "Backend-curious, frontend-first", targetRole: "Full-Stack Developer",
       bio: "Learning APIs and databases after two years of HTML/CSS freelancing.",
       location: "Dublin, Ireland", avatarColor: "#2563eb", verified: true,
@@ -1577,7 +1600,7 @@ function seedData() {
     },
     {
       id: "u_aisha", name: "Aisha Bello", username: "aisha", email: "aisha@kovimera.app",
-      passwordHash: hash("aisha1234"), role: "learner",
+      passwordHash: hash(seedPassword("aisha1234")), role: "learner",
       headline: "Data-minded developer in training", targetRole: "Backend Developer",
       bio: "I love clean data models. Currently deep in MongoDB and API design.",
       location: "Lagos, Nigeria", avatarColor: "#d97706", verified: true,
@@ -1588,7 +1611,7 @@ function seedData() {
     },
     {
       id: "u_kenji", name: "Kenji Tanaka", username: "kenji", email: "kenji@kovimera.app",
-      passwordHash: hash("kenji1234"), role: "learner",
+      passwordHash: hash(seedPassword("kenji1234")), role: "learner",
       headline: "React enthusiast · UI detail nerd", targetRole: "Frontend Developer",
       bio: "Turning Figma files into pixel-perfect, accessible interfaces.",
       location: "Osaka, Japan", avatarColor: "#7c3aed", verified: true,
@@ -1599,7 +1622,7 @@ function seedData() {
     },
     {
       id: "u_priya", name: "Priya Nair", username: "priya", email: "priya@kovimera.app",
-      passwordHash: hash("priya1234"), role: "learner",
+      passwordHash: hash(seedPassword("priya1234")), role: "learner",
       headline: "From QA to full-stack", targetRole: "Full-Stack Developer",
       bio: "Testing background, now building the features I used to break.",
       location: "Bengaluru, India", avatarColor: "#059669", verified: true,
@@ -1610,7 +1633,7 @@ function seedData() {
     },
     {
       id: "u_diego", name: "Diego Alvarez", username: "diego", email: "diego@kovimera.app",
-      passwordHash: hash("diego1234"), role: "learner",
+      passwordHash: hash(seedPassword("diego1234")), role: "learner",
       headline: "Weekend builder, weekday analyst", targetRole: "Web Developer",
       bio: "Building small tools for my community football league.",
       location: "Mexico City, Mexico", avatarColor: "#dc2626", verified: false,
@@ -1621,7 +1644,7 @@ function seedData() {
     },
     {
       id: "u_emma", name: "Emma Johansson", username: "emma", email: "emma@kovimera.app",
-      passwordHash: hash("emma1234"), role: "learner",
+      passwordHash: hash(seedPassword("emma1234")), role: "learner",
       headline: "Accessibility advocate learning to code", targetRole: "Frontend Developer",
       bio: "If it does not work with a keyboard, it does not work. Learning React now.",
       location: "Stockholm, Sweden", avatarColor: "#0891b2", verified: true,
@@ -1633,7 +1656,7 @@ function seedData() {
     },
     {
       id: "u_david", name: "David Osei", username: "david", email: "david@kovimera.app",
-      passwordHash: hash("david1234"), role: "mentor",
+      passwordHash: hash(seedPassword("david1234")), role: "mentor",
       headline: "Backend engineer · API & database mentor", targetRole: "Staff Backend Engineer",
       bio: "I help learners design APIs and data models that survive real users. Ask me about Express, MongoDB, SQL and deployment.",
       location: "Accra, Ghana", avatarColor: "#0f766e", verified: true,
@@ -1644,7 +1667,7 @@ function seedData() {
     },
     {
       id: "u_nora", name: "Nora Patel", username: "nora", email: "nora@kovimera.app",
-      passwordHash: hash("nora1234"), role: "learner", track: TRACK_PYTHON,
+      passwordHash: hash(seedPassword("nora1234")), role: "learner", track: TRACK_PYTHON,
       headline: "Python & data beginner, spreadsheet escapee", targetRole: "Data Analyst",
       bio: "Five years in spreadsheets, now learning Python to automate the boring parts and analyse properly.",
       location: "London, UK", avatarColor: "#db2777", verified: true,
@@ -1658,7 +1681,7 @@ function seedData() {
     },
     {
       id: "u_lucas", name: "Lucas Silva", username: "lucas", email: "lucas@kovimera.app",
-      passwordHash: hash("lucas1234"), role: "learner", track: TRACK_PYTHON,
+      passwordHash: hash(seedPassword("lucas1234")), role: "learner", track: TRACK_PYTHON,
       headline: "Learning Python for automation", targetRole: "Automation Engineer",
       bio: "I automate repetitive office tasks with Python scripts. Currently on functions and dictionaries.",
       location: "São Paulo, Brazil", avatarColor: "#65a30d", verified: false,
@@ -2091,13 +2114,25 @@ async function initData() {
     console.log("============================================================");
     console.log(`  ${CONFIG.name} DEMO MODE — no MONGODB_URI set.`);
     console.log("  Using in-memory seed data (resets on restart).");
-    console.log(`  Demo login:  ${CONFIG.demoEmail} / ${CONFIG.demoPassword}`);
-    console.log(`  Admin login: ${CONFIG.adminEmail} / ${CONFIG.adminPassword}`);
+    if (IS_PRODUCTION) {
+      console.log("  WARNING: production is running WITHOUT a database.");
+      console.log("  All data (accounts, posts, progress) lives in memory and");
+      console.log("  RESETS on every restart/redeploy/sleep-wake. Set");
+      console.log("  MONGODB_URI (e.g. a free MongoDB Atlas cluster) for a");
+      console.log("  real launch — see README deploy notes.");
+      // Never print credentials to production logs.
+      console.log(`  Demo account:  ${CONFIG.demoEmail} (password from env)`);
+      console.log(`  Admin account: ${CONFIG.adminEmail} (password from env)`);
+    } else {
+      console.log(`  Demo login:  ${CONFIG.demoEmail} / ${CONFIG.demoPassword}`);
+      console.log(`  Admin login: ${CONFIG.adminEmail} / ${CONFIG.adminPassword}`);
+    }
     console.log("============================================================");
     return;
   }
   const { MongoClient } = await import("mongodb");
-  const client = new MongoClient(MONGODB_URI);
+  // Fail clearly (within ~10s) instead of hanging if the URI/cluster is wrong.
+  const client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   await client.connect();
   const database = client.db(); // database name from the connection string
   mongoCollections = Object.fromEntries(
@@ -2172,15 +2207,71 @@ async function initData() {
     }
     console.log(`[${CONFIG.name}] MongoDB connected — loaded ${db.users.length} users, ${db.posts.length} posts.`);
   }
+  if (IS_PRODUCTION) await hardenSeedCredentials();
+}
+
+// Production-only, runs after Mongo load/seed:
+// - If DEMO_PASSWORD / ADMIN_PASSWORD are set in env, make them authoritative
+//   for the seeded demo/admin accounts (so rotating them on the host and
+//   restarting actually works, even on a database seeded earlier).
+// - Fake seed users still holding a known published seed password (database
+//   seeded before this hardening existed) get a random unusable password.
+// Real registered users are never touched.
+async function hardenSeedCredentials() {
+  const knownSeedPasswords = {
+    u_sofia: "sofia1234", u_liam: "liam1234", u_aisha: "aisha1234",
+    u_kenji: "kenji1234", u_priya: "priya1234", u_diego: "diego1234",
+    u_emma: "emma1234", u_david: "david1234", u_nora: "nora1234",
+    u_lucas: "lucas1234",
+  };
+  const syncFromEnv = async (id, email, password, envKey) => {
+    if (!(process.env[envKey] || "").trim()) return;
+    const user = db.users.find((u) => u.id === id);
+    if (!user) return;
+    if (user.email !== email || !(await bcrypt.compare(password, user.passwordHash))) {
+      user.email = email;
+      user.passwordHash = await bcrypt.hash(password, 10);
+      await persist("users", user);
+      console.log(`[${CONFIG.name}] ${id} credentials synced from ${envKey} env.`);
+    }
+  };
+  await syncFromEnv("u_maya", CONFIG.demoEmail, CONFIG.demoPassword, "DEMO_PASSWORD");
+  await syncFromEnv("u_admin", CONFIG.adminEmail, CONFIG.adminPassword, "ADMIN_PASSWORD");
+  for (const [id, known] of Object.entries(knownSeedPasswords)) {
+    const user = db.users.find((u) => u.id === id);
+    if (user && (await bcrypt.compare(known, user.passwordHash))) {
+      user.passwordHash = await bcrypt.hash(`${randomUUID()}-${randomUUID()}`, 10);
+      await persist("users", user);
+      console.log(`[${CONFIG.name}] Randomized known seed password for ${id}.`);
+    }
+  }
 }
 
 // ----------------------------------------------------------------------------
 // 5. HELPERS, SERIALIZERS & AUTH
 // ----------------------------------------------------------------------------
 const app = express();
+// Render (and most PaaS hosts) sit behind one proxy hop: trust it so req.ip
+// is the real client IP (rate limiting) and req.protocol is https.
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
 
-const clientOrigins = (process.env.CLIENT_URL || "")
-  .split(",").map((s) => s.trim()).filter(Boolean);
+// Simple security headers on every response (no extra dependency needed).
+app.use((_req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  });
+  next();
+});
+
+// Allowed browser origins: the production client by default, plus any
+// CLIENT_URL entries (comma-separated), plus localhost on any port (dev).
+const DEFAULT_CLIENT_ORIGIN = "https://kovimera.craftdev.workers.dev";
+const clientOrigins = [DEFAULT_CLIENT_ORIGIN, ...(process.env.CLIENT_URL || "").split(",")]
+  .map((s) => s.trim().replace(/\/$/, "")).filter(Boolean);
 app.use(cors({
   origin(origin, callback) {
     if (!origin) return callback(null, true); // curl / same-origin
@@ -2193,6 +2284,41 @@ app.use(cors({
   },
 }));
 app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ limit: "1mb", extended: true }));
+
+// In-memory per-IP rate limit for auth endpoints (login/register/demo):
+// 30 attempts per 15 minutes, then 429 JSON. Enough for real users and the
+// one-click demo, stops password guessing. Resets on restart (fine for a
+// single free-tier instance; move to Redis if this ever scales out).
+const AUTH_RATE_LIMIT = { windowMs: 15 * 60 * 1000, max: 30 };
+const authAttempts = new Map(); // ip -> { count, resetAt }
+function authRateLimit(req, res, next) {
+  const now = Date.now();
+  if (authAttempts.size > 1000) {
+    for (const [ip, entry] of authAttempts) {
+      if (entry.resetAt <= now) authAttempts.delete(ip);
+    }
+  }
+  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  let entry = authAttempts.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + AUTH_RATE_LIMIT.windowMs };
+    authAttempts.set(ip, entry);
+  }
+  entry.count += 1;
+  res.set({
+    "RateLimit-Limit": String(AUTH_RATE_LIMIT.max),
+    "RateLimit-Remaining": String(Math.max(0, AUTH_RATE_LIMIT.max - entry.count)),
+    "RateLimit-Reset": String(Math.ceil((entry.resetAt - now) / 1000)),
+  });
+  if (entry.count > AUTH_RATE_LIMIT.max) {
+    res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+    return res.status(429).json({
+      error: "Too many attempts. Please wait a few minutes and try again.",
+    });
+  }
+  next();
+}
 
 const levelFromXp = (xp) => Math.floor((xp || 0) / 300) + 1;
 const byId = (list, id) => list.find((x) => x.id === id);
@@ -2797,14 +2923,16 @@ const isHttpUrl = (v) => {
 // ----------------------------------------------------------------------------
 // 6. ROUTES
 // ----------------------------------------------------------------------------
-app.get("/api/health", (_req, res) => {
+const healthHandler = (_req, res) => {
   res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 3 });
-});
+};
+app.get("/health", healthHandler); // host health checks (Render healthCheckPath)
+app.get("/api/health", healthHandler);
 
 // ---- Auth -------------------------------------------------------------------
 const AVATAR_COLORS = ["#0ea5a4", "#2563eb", "#e11d63", "#d97706", "#7c3aed", "#059669", "#dc2626", "#0891b2"];
 
-app.post("/api/auth/register", wrap(async (req, res) => {
+app.post("/api/auth/register", authRateLimit, wrap(async (req, res) => {
   const name = clean(req.body?.name, 80);
   const username = clean(req.body?.username, 24).toLowerCase();
   const email = clean(req.body?.email, 120).toLowerCase();
@@ -2833,7 +2961,7 @@ app.post("/api/auth/register", wrap(async (req, res) => {
   res.status(201).json({ token: signToken(user), user: publicUser(user) });
 }));
 
-app.post("/api/auth/login", wrap(async (req, res) => {
+app.post("/api/auth/login", authRateLimit, wrap(async (req, res) => {
   const email = clean(req.body?.email, 120).toLowerCase();
   const password = typeof req.body?.password === "string" ? req.body.password : "";
   if (!email || !password) return res.status(400).json({ error: "Email and password are required" });
@@ -2844,7 +2972,7 @@ app.post("/api/auth/login", wrap(async (req, res) => {
   res.json({ token: signToken(user), user: publicUser(user) });
 }));
 
-app.post("/api/auth/demo", wrap(async (_req, res) => {
+app.post("/api/auth/demo", authRateLimit, wrap(async (_req, res) => {
   const user = db.users.find((u) => u.email === CONFIG.demoEmail);
   if (!user) return res.status(404).json({ error: "Demo account is not available" });
   res.json({ token: signToken(user), user: publicUser(user) });
@@ -4434,6 +4562,12 @@ initData()
   })
   .catch((err) => {
     console.error(`[${CONFIG.name}] Failed to start:`, err.message);
-    if (MONGODB_URI) console.error("Check MONGODB_URI, or unset it to run in DEMO MODE.");
+    if (MONGODB_URI) {
+      console.error(
+        "Could not connect to MongoDB. Check MONGODB_URI (user, password, " +
+        "cluster host, database name) and that the Atlas Network Access " +
+        "allowlist permits this host (Render free tier needs 0.0.0.0/0). " +
+        "Or unset MONGODB_URI to run in DEMO MODE (in-memory, resets).");
+    }
     process.exit(1);
   });
