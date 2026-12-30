@@ -1,12 +1,16 @@
 // ============================================================================
-// Kovimera — Phase 2 server
+// Kovimera — Phase 3 server
 // ALL backend code lives in this ONE JavaScript file (Express, ESM).
-// Sections: 1 Config · 2 Curriculum + comparisons seed · 3 Seed data ·
-//           4 Data layer (demo in-memory / MongoDB) · 5 Helpers & auth ·
-//           6 Routes (Phase 1 + Phase 2) · 7 Boot
+// Sections: 1 Config · 2 Curriculum + comparisons + interview bank ·
+//           3 Seed data · 4 Data layer (demo in-memory / MongoDB) ·
+//           5 Helpers & auth · 6 Routes (Phase 1 + 2 + 3) · 7 Boot
 // Phase 2 adds: stories, groups, messages/study buddies, daily mission,
 // spaced revision, mistake notebook, comparisons, Level 4 + a second track
 // (Python & Data), mentors/endorsements, challenge, activity graph.
+// Phase 3 adds: learning reels, live sessions (Jitsi), an AI mentor in
+// hint mode (Gemini when configured, guided rule-based fallback otherwise),
+// interview practice, level assessments with verifiable certificates,
+// a talent directory, and Full-Stack Web Level 5.
 // ============================================================================
 
 // ----------------------------------------------------------------------------
@@ -34,10 +38,14 @@ const PORT = Number(process.env.PORT) || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || "kovimera-dev-secret-change-me";
 const MONGODB_URI = (process.env.MONGODB_URI || "").trim();
 const MODE = MONGODB_URI ? "mongo" : "demo";
+// Optional AI mentor brain. Without a key the mentor runs in guided
+// (rule-based hint) mode; the key is only ever sent to Google's API.
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const GEMINI_MODEL = (process.env.GEMINI_MODEL || "").trim() || "gemini-2.5-flash";
 
 // ----------------------------------------------------------------------------
-// 2. CURRICULUM — Full-Stack Web, Level 0–3, 24 concepts (6 per level).
-//    Fresh, original content. 8 rich lessons + 16 structured lessons.
+// 2. CURRICULUM — Full-Stack Web Levels 0–5 (6 concepts per level) plus
+//    Python & Data Level 0. Fresh, original structured lessons throughout.
 //    Helpers keep every concept in exactly the same shape.
 // ----------------------------------------------------------------------------
 const flow = (...steps) => steps.map(([label, sub]) => ({ label, sub }));
@@ -55,6 +63,7 @@ const LEVEL_TITLES = {
   2: "Connect the App — APIs & React",
   3: "Own the Backend — Data, Auth, Deploy",
   4: "Scale & Ship — Frameworks, Realtime, Payments, Security",
+  5: "Architect & Lead — System Design, Scale, Analytics",
 };
 // Level titles are per track (Python & Data has its own Level 0).
 const TRACK_LEVEL_TITLES = {
@@ -882,6 +891,184 @@ const CONCEPTS = [
       ),
     }),
 
+  // ---- Full-Stack Web, Level 5 ---------------------------------------------
+  concept("system-design-basics", "System Design Basics",
+    "Design before you build — requirements, capacity, components and trade-offs for systems that grow.",
+    5, 31, 18, 90, "System Design", {
+      what: "System design is deciding how the pieces of a product fit together before writing code: what the system must do (functional requirements), how well it must do it (latency, availability, scale), and which components — clients, load balancers, app servers, databases, caches, queues, storage — carry each responsibility. Every choice is a trade-off: consistency versus availability, simplicity versus scale, cost versus speed.",
+      why: "Code-level skill builds features; design skill decides whether those features survive real users. Interviews test it directly, and real products die from architecture that assumed ten users forever.",
+      how: "Start with requirements and rough numbers: users, requests per second, data size, read/write ratio. Draw the happy path first (client → API → database), then add components only where a number demands it: a cache when reads repeat, a queue when work is slow, object storage when files grow. Name the trade-off of each box you draw.",
+      when: "Before building anything expected to grow, and whenever a system starts creaking: slow pages, hot databases, deploy fear.",
+      where: "On a whiteboard or doc first; the design then guides code, infrastructure and cost decisions.",
+      which: "The simplest design that meets the numbers wins. A monolith with one database honestly beats microservices for most products under serious scale.",
+      whatIf: "Designing for imaginary millions wastes months; designing for only today guarantees a rewrite. Estimate honestly, leave seams (clean APIs, stateless servers) where growth will plug in.",
+      flow: flow(
+        ["Requirements", "Features + quality goals"],
+        ["Estimate", "Users, RPS, data size"],
+        ["Components", "API, DB, cache, queue"],
+        ["Trade-offs", "Name what each choice costs"],
+        ["Bottlenecks", "What breaks first?"],
+      ),
+      code: { lang: "text", code: "URL shortener sketch:\n  POST /shorten  -> generate code, save mapping\n  GET  /:code    -> look up, 302 redirect\n  Reads >> writes, so cache hot codes.\n  100M URLs x 500 bytes = ~50 GB storage." },
+      quiz: quiz(
+        ["First step in a system design exercise?",
+          ["Pick a database", "Clarify requirements and scale numbers", "Draw microservices", "Choose a cloud vendor"], 1,
+          "Requirements and estimates decide everything downstream."],
+        ["A read-heavy feature is slow because the database answers the same query thousands of times. First component to add?",
+          ["A second database for writes", "A cache in front of hot reads", "More frontend code", "A bigger logo"], 1,
+          "Repeated identical reads are exactly what caches exist for."],
+        ["Why keep app servers stateless?",
+          ["They use less RAM", "Any server can handle any request, so scaling out is trivial", "State is illegal", "Databases require it"], 1,
+          "State in the database/cache means load balancers can spread requests freely."],
+      ),
+    }),
+  concept("caching-and-cdn", "Caching & CDNs",
+    "Serve the same answer faster — browser cache, Redis, CDN edges and the invalidation problem.",
+    5, 32, 15, 85, "Performance", {
+      what: "A cache stores a copy of expensive or repeated work close to where it is needed: the browser caches static files, a CDN (content delivery network) caches pages and assets on edge servers near users worldwide, and an in-memory store like Redis caches database results and computed values on the server side. Cache headers (Cache-Control, ETag) tell each layer how long a copy may live.",
+      why: "The fastest request is the one you never make. Caching cuts latency, server load and bandwidth bills — often the cheapest 10x performance win available.",
+      how: "Classify data by freshness: static assets cache for a year with hashed filenames; public pages cache minutes at the CDN; personalised data caches seconds or not at all. Use TTLs (time to live), invalidate on writes when correctness matters, and measure hit rate — a cache nobody hits is just complexity.",
+      when: "Static assets always; product pages, feeds and reference data when reads repeat; expensive computations whose inputs change rarely.",
+      where: "Browser, CDN edge (Cloudflare and friends), and server-side (Redis, in-memory maps).",
+      which: "CDN for public/static, Redis for shared server-side values, HTTP headers to control both. Private user data stays out of shared caches.",
+      whatIf: "Stale caches show yesterday's price or a deleted post. The two hard problems joke exists for a reason: choose TTLs you can defend and invalidate deliberately on writes.",
+      flow: flow(
+        ["Request", "User asks for a page"],
+        ["Edge / browser", "Fresh copy? Serve instantly"],
+        ["Origin", "Miss: fetch from server"],
+        ["Store copy", "Cache with a TTL"],
+      ),
+      code: { lang: "http", code: "# Hashed static asset: cache for a year\nCache-Control: public, max-age=31536000, immutable\n\n# Public page: CDN 60s, browser revalidates\nCache-Control: public, s-maxage=60, stale-while-revalidate=300" },
+      quiz: quiz(
+        ["A CDN mainly reduces…",
+          ["Database size", "Distance and load: copies served from edge servers near users", "Code bugs", "Password risk"], 1,
+          "Closer copies mean lower latency and fewer origin requests."],
+        ["Why give hashed asset files (app.a1b2c3.js) a year-long cache?",
+          ["The hash changes when content changes, so stale copies are impossible", "Browsers require it", "It saves disk", "It improves SEO"], 0,
+          "New content = new URL, so the old cached file is simply never requested."],
+        ["Personalised account pages should…",
+          ["Cache publicly at the CDN", "Not enter shared caches; private/no-store headers", "Cache for a year", "Cache with the user id in the URL"], 1,
+          "Shared caches serving private data is a leak, not a feature."],
+      ),
+    }),
+  concept("queues-and-background-jobs", "Queues & Background Jobs",
+    "Move slow work off the request path — emails, image processing, reports and retries that survive crashes.",
+    5, 33, 15, 85, "Backend", {
+      what: "A job queue decouples accepting work from doing it: the API records a job ('send welcome email', 'resize this image') and responds immediately; worker processes pull jobs from the queue (Redis/BullMQ, RabbitMQ, cloud queues) and execute them, retrying with backoff when they fail. Scheduled jobs (cron) are the time-triggered cousin: nightly reports, cleanup, reminders.",
+      why: "Users should not wait 8 seconds for an email to send, and a crashed request should not lose the work. Queues make systems responsive and resilient, and let you scale workers independently of the API.",
+      how: "Enqueue after the database write commits, make every job idempotent (running it twice is safe — check 'already sent' flags), cap retries with exponential backoff, and park repeatedly failing jobs in a dead-letter queue for inspection. Monitor queue depth: a growing backlog is your early-warning system.",
+      when: "Emails, notifications, media processing, PDF/report generation, third-party syncs, anything slow or flaky that the user need not watch.",
+      where: "Queue in Redis or a cloud service; workers as separate processes/containers beside your API.",
+      which: "BullMQ on Redis for Node apps; cloud queues (SQS) when already on that cloud; plain cron for simple schedules.",
+      whatIf: "Non-idempotent jobs double-send emails and double-charge cards when retried. Retries are guaranteed — design for them from the first job.",
+      flow: flow(
+        ["API accepts", "Save + enqueue job"],
+        ["Respond fast", "User sees success"],
+        ["Worker runs", "Pull job, do the work"],
+        ["Retry / DLQ", "Backoff, then park failures"],
+      ),
+      code: { lang: "js", code: "// API: respond immediately, work happens later\nawait queue.add('welcome-email', { userId: user.id });\nres.status(201).json({ user });\n\n// Worker: idempotent handler\nasync function sendWelcome({ userId }) {\n  const user = await findUser(userId);\n  if (user.welcomeSentAt) return; // already done\n  await mailer.send(user.email, 'Welcome!');\n  await markWelcomeSent(userId);\n}" },
+      quiz: quiz(
+        ["The main user-facing benefit of a queue is…",
+          ["Cheaper hosting", "Fast responses: slow work happens after the reply", "Better SEO", "Fewer bugs"], 1,
+          "Accept now, process in the background."],
+        ["Idempotent job handlers matter because…",
+          ["Workers are slow", "Retries will run some jobs more than once", "Queues reorder jobs", "Redis requires it"], 1,
+          "At-least-once delivery means duplicates are normal; effects must not duplicate."],
+        ["A steadily growing queue depth signals…",
+          ["Success", "Workers cannot keep up — scale workers or find the slow job", "Too much cache", "A DNS problem"], 1,
+          "Backlog growth is the queue telling you it is drowning."],
+      ),
+    }),
+  concept("observability-and-logging", "Observability & Logging",
+    "Logs, metrics and traces — know what production is doing before users tell you it is broken.",
+    5, 34, 14, 80, "Tools", {
+      what: "Observability is how well you can answer 'what is the system doing right now?' from its outputs. The three pillars: logs (timestamped event records, ideally structured JSON), metrics (numbers over time — request rate, error rate, latency percentiles, queue depth), and traces (one request's journey across services). Alerts fire when a metric crosses a line that means users are hurting.",
+      why: "Production failures are guaranteed; blind production failures are optional. The difference between a 10-minute fix and a 3-hour mystery is usually one good log line with the right context.",
+      how: "Log structured events with request ids, user ids and outcomes — never passwords or tokens. Track the golden signals (latency, traffic, errors, saturation), dashboard them, and alert on symptoms users feel (error rate, p95 latency) rather than every internal wiggle. Add a health endpoint and an uptime check from outside.",
+      when: "From the first public deploy; deepened whenever an incident teaches you what you could not see.",
+      where: "Platform log drains, Sentry for errors, Prometheus/Grafana or hosted metrics; free tiers cover small products.",
+      which: "Structured JSON logs + error tracking first; metrics dashboards next; distributed tracing when services multiply.",
+      whatIf: "Alerting on everything trains you to ignore alerts. Few, meaningful, actionable alerts beat a noisy pager nobody reads.",
+      flow: flow(
+        ["Instrument", "Structured logs + metrics"],
+        ["Collect", "Drain to one place"],
+        ["Dashboard", "Golden signals visible"],
+        ["Alert", "Symptoms, not noise"],
+        ["Debug", "Request id ties it together"],
+      ),
+      code: { lang: "js", code: "// Structured log line (JSON) — searchable, alertable\nlogger.info({\n  msg: 'order_paid', orderId, userId,\n  amount, durationMs, requestId,\n});\n// Never log: passwords, tokens, full card data." },
+      quiz: quiz(
+        ["Structured (JSON) logs beat plain text because…",
+          ["They are shorter", "Fields are searchable and filterable by machines", "They encrypt themselves", "Browsers prefer them"], 1,
+          "Query 'all order_paid over 1000' instead of grepping sentences."],
+        ["p95 latency tells you…",
+          ["Average speed", "95% of requests were faster than this — the slow tail users feel", "Server uptime", "Error count"], 1,
+          "Averages hide pain; percentiles expose it."],
+        ["Good alerts fire on…",
+          ["Every error log line", "User-visible symptoms like error rate or latency spikes", "CPU above 10%", "Each deploy"], 1,
+          "Alert on pain, investigate causes in dashboards."],
+      ),
+    }),
+  concept("advanced-ci-cd", "Advanced CI/CD & Release Safety",
+    "Preview deploys, feature flags, migrations and rollbacks — ship daily without shipping fear.",
+    5, 35, 15, 85, "Tools", {
+      what: "Mature delivery pipelines go beyond 'tests pass, deploy': preview environments per pull request, database migrations that run safely alongside old code, feature flags that decouple deploying from releasing, gradual rollouts (5% → 50% → 100%), and one-click rollback to the previous version. The goal is small, reversible changes instead of big-bang releases.",
+      why: "Fear of deploying makes teams batch changes, and big batches make failures bigger. Reversibility is what makes speed safe — the core insight of modern engineering practice.",
+      how: "Keep main always deployable behind CI checks; ship schema changes expand-first (add new column, backfill, switch code, drop old later) so old and new code both work during rollout; gate risky features behind flags you can flip without deploying; watch error rates after each release and roll back first, debug second.",
+      when: "Once real users depend on uptime, or a team merges daily. Solo projects benefit from previews and rollbacks immediately.",
+      where: "GitHub Actions/GitLab CI, host preview deploys (Vercel/Cloudflare/Render), flag services or a simple config table.",
+      which: "Trunk-based development with flags over long-lived release branches; expand-contract migrations over breaking schema changes.",
+      whatIf: "A migration that drops a column the old code still reads breaks production mid-deploy. Sequence changes so every intermediate state works.",
+      flow: flow(
+        ["PR + CI", "Tests, types, build"],
+        ["Preview", "Real URL per change"],
+        ["Flag / rollout", "Release gradually"],
+        ["Watch metrics", "Errors? Roll back fast"],
+      ),
+      code: { lang: "text", code: "Expand-contract migration:\n  1. Add new column (old code ignores it)\n  2. Deploy code writing both columns\n  3. Backfill old rows\n  4. Deploy code reading new column\n  5. Drop old column (later, calmly)" },
+      quiz: quiz(
+        ["Feature flags let you…",
+          ["Skip tests", "Deploy code dark and release it later by flipping a switch", "Avoid databases", "Hide bugs forever"], 1,
+          "Deploy ≠ release: flags separate the two decisions."],
+        ["Why expand-contract for schema changes?",
+          ["It is faster to type", "Old and new code both keep working during rollout", "Databases require it", "It saves storage"], 1,
+          "Every intermediate state must be a working system."],
+        ["Error rate spikes right after a release. First move?",
+          ["Debug live for an hour", "Roll back to the last good version, then investigate", "Deploy a hotfix blind", "Blame the CDN"], 1,
+          "Restore service first; root-cause with the pressure off."],
+      ),
+    }),
+  concept("product-analytics", "Product Analytics & Growth Basics",
+    "Funnels, retention and honest metrics — measure whether people actually get value.",
+    5, 36, 14, 80, "Product", {
+      what: "Product analytics measures behaviour inside your product: activation (new users reaching the first 'aha'), funnels (where people drop between steps), retention (who returns after a week), and north-star metrics that capture real value delivered. Events ('lesson_completed', 'project_published') with properties feed these views; cohorts group users by when they started.",
+      why: "Building features without measuring is guessing with extra steps. Analytics tells you which work mattered, where users silently quit, and what to build next — and it is how product-minded engineers stand out.",
+      how: "Define the one action that means value, instrument the few events around it, and review funnel drop-off weekly. Pair numbers with qualitative feedback (five user conversations beat fifty dashboard charts). Respect privacy: collect what you need, anonymise where possible, and honour consent.",
+      when: "As soon as real users arrive; before that, instrument so launch day has data from hour one.",
+      where: "PostHog, Plausible, Mixpanel/Amplitude free tiers, or your own events table for small scale.",
+      which: "Privacy-friendly, self-hostable tools for indie products; event analytics over raw pageviews for product decisions.",
+      whatIf: "Vanity metrics (total signups, pageviews) always go up and teach nothing. Retention and activation are the honest mirrors.",
+      flow: flow(
+        ["Define value", "The 'aha' action"],
+        ["Instrument", "Few, named events"],
+        ["Funnel + retention", "Where users drop / return"],
+        ["Decide", "Build what moves the metric"],
+      ),
+      code: { lang: "js", code: "// One well-named event beats twenty vague clicks\nanalytics.capture('lesson_completed', {\n  conceptSlug: 'caching-and-cdn',\n  score: 92,\n  minutesSpent: 14,\n});" },
+      quiz: quiz(
+        ["Activation measures…",
+          ["Total signups", "New users reaching the first moment of real value", "Pageviews", "Server uptime"], 1,
+          "Activation is the bridge between signup and habit."],
+        ["A funnel shows…",
+          ["Server load", "How many users survive each step, and where they drop", "Code coverage", "Ad spend"], 1,
+          "Drop-off points are your highest-leverage fixes."],
+        ["Which is a vanity metric?",
+          ["Week-4 retention", "Total registered users (ever)", "Activation rate", "Funnel conversion"], 1,
+          "Cumulative totals only grow; they cannot tell you if the product works."],
+      ),
+    }),
+
   // ---- Python & Data, Level 0 ----------------------------------------------
   concept("python-first-steps", "Python First Steps",
     "Install Python, run your first script, and learn why this language powers data, AI and automation.",
@@ -1171,12 +1358,14 @@ const COMPARISONS = [
 ];
 const COMPARISON_BY_SLUG = new Map(COMPARISONS.map((c) => [c.slug, c]));
 
-// Daily mission tasks (Phase 2) — order is display order.
+// Daily mission tasks (Phase 2 + Phase 3 reel/interview) — display order.
 const MISSION_TASKS = [
   { id: "lesson", label: "Complete a lesson", description: "Finish one concept lesson and its quiz.", xp: 30, href: "/learn" },
   { id: "revision", label: "Finish a revision quiz", description: "Answer one spaced-revision question.", xp: 20, href: "/revision" },
   { id: "community", label: "Post or comment", description: "Share progress or help another learner.", xp: 15, href: "/create" },
   { id: "explore", label: "Explore a comparison or concept", description: "Read a comparison or open a new concept.", xp: 10, href: "/compare" },
+  { id: "reel", label: "Watch a reel quiz", description: "Answer the quiz on one learning reel.", xp: 10, href: "/reels" },
+  { id: "interview", label: "Practice one interview question", description: "Answer one interview practice question and rate yourself.", xp: 15, href: "/interview" },
 ];
 // Spaced-revision intervals per stage (days): stage 1 → +1d, 2 → +3d, 3 → +7d, 4 → +30d.
 const REVISION_INTERVALS = [1, 3, 7, 30];
@@ -1189,11 +1378,137 @@ const CHALLENGE = {
 
 
 // ----------------------------------------------------------------------------
+// 2c. INTERVIEW BANK — 36 fresh practice questions (6 topics × 6), levels 1–4.
+//     Model answers stay server-side until the learner answers + self-rates.
+// ----------------------------------------------------------------------------
+const iq = (id, topic, level, question, modelAnswer, keyPoints, conceptSlug) =>
+  ({ id, topic, level, question, modelAnswer, keyPoints, conceptSlug });
+const INTERVIEW_QUESTIONS = [
+  // JavaScript
+  iq("iq_js_1", "JavaScript", 1, "What is the difference between let, const and var?",
+    "const declares a binding that cannot be reassigned (the value inside an object/array can still change), let is block-scoped and reassignable, and var is the old function-scoped declaration that hoists in surprising ways. Modern code uses const by default, let when reassignment is needed, and avoids var.",
+    ["const = no reassignment, not deep immutability", "let/const are block-scoped; var is function-scoped", "Default to const"], "javascript-basics"),
+  iq("iq_js_2", "JavaScript", 1, "What does === check that == does not?",
+    "=== compares value and type with no conversion, while == coerces types first, so 0 == '' and null == undefined are true. Strict equality is predictable, so it is the default choice; the one common == idiom is x == null to catch both null and undefined.",
+    ["No type coercion with ===", "== surprises: 0 == '' is true", "x == null checks null+undefined"], "javascript-basics"),
+  iq("iq_js_3", "JavaScript", 2, "Explain closures with a practical example.",
+    "A closure is a function that remembers variables from the scope where it was created, even after that scope finishes. Example: a counter factory returns an increment function that keeps private access to count. Closures power event handlers, memoisation and module privacy.",
+    ["Function + remembered lexical scope", "Private state example (counter)", "Used in handlers, factories, memoisation"], "javascript-basics"),
+  iq("iq_js_4", "JavaScript", 2, "How does the event loop handle promises versus setTimeout?",
+    "JavaScript runs one call stack. When async work finishes, callbacks queue: promise reactions go to the microtask queue, timers to the macrotask queue. After each macrotask, the engine drains all microtasks before the next macrotask — so a resolved promise's .then runs before a setTimeout(0) callback.",
+    ["Single call stack", "Microtasks (promises) before macrotasks (timers)", "Explains async ordering surprises"], "fetch-and-json"),
+  iq("iq_js_5", "JavaScript", 3, "How would you debounce a search input, and why?",
+    "Debouncing waits until typing pauses before firing: keep a timer id, clear it on every keystroke, and schedule the search after e.g. 300ms of quiet. It cuts API calls dramatically and avoids out-of-order responses; pair it with ignoring stale responses or AbortController.",
+    ["Clear + reset timer per keystroke", "Fire after a quiet pause", "Guard against stale responses"], "fetch-and-json"),
+  iq("iq_js_6", "JavaScript", 4, "A page freezes when processing a large list. How do you diagnose and fix it?",
+    "Profile first (Performance tab) to find the long task. Fixes: chunk work with setTimeout/requestIdleCallback or a Web Worker, virtualise rendering so only visible rows exist in the DOM, memoise expensive computations, and avoid layout thrashing by batching DOM reads/writes. Measure again to prove the fix.",
+    ["Profile before optimising", "Chunk work or Web Worker", "Virtualise long lists", "Verify with measurements"], "developer-tools"),
+  // React
+  iq("iq_react_1", "React", 1, "What is the difference between props and state?",
+    "Props are inputs a parent passes down — read-only for the child. State is a component's own memory via useState; updating it re-renders the component. Data flows down through props, events flow up through callback props.",
+    ["Props: parent-owned, read-only", "State: component-owned, triggers re-render", "Data down, events up"], "state-and-props"),
+  iq("iq_react_2", "React", 1, "Why do lists in React need keys, and what makes a good key?",
+    "Keys give each item a stable identity so React can match old and new lists efficiently and keep component state attached to the right item when the list reorders. A good key is the item's unique id; array index breaks when items insert, delete or reorder.",
+    ["Stable identity across renders", "Use real ids", "Index keys break on reorder"], "react-components"),
+  iq("iq_react_3", "React", 2, "When does a component re-render, and how do you avoid unnecessary ones?",
+    "A component re-renders when its state changes, its parent re-renders, or context it consumes changes. Avoid waste by splitting components so state lives low, memoising expensive children with React.memo, stabilising props with useMemo/useCallback where it measurably helps — and profiling before optimising.",
+    ["State, parent, context triggers", "Colocate state", "memo/useMemo with evidence"], "state-and-props"),
+  iq("iq_react_4", "React", 2, "How do you fetch data in a React component safely?",
+    "Track loading, data and error states; fetch in useEffect (or a data library) with an AbortController to cancel on unmount or when inputs change; check res.ok because fetch does not reject on HTTP errors; render skeleton, error-with-retry and empty states — not just the happy path.",
+    ["Loading/data/error states", "Abort stale requests", "Check res.ok", "Design empty + error UI"], "fetch-and-json"),
+  iq("iq_react_5", "React", 3, "Server Components versus Client Components in Next.js — how do you decide?",
+    "Server Components render on the server, can read databases directly and ship no JS; Client Components ('use client') run in the browser and own state, effects and event handlers. Default to server, push the client boundary down to the smallest interactive leaves, and pass plain serialisable data across.",
+    ["Server: data + zero JS", "Client: interactivity", "Boundary as low as possible"], "nextjs-app-router"),
+  iq("iq_react_6", "React", 4, "Design the state architecture for a large dashboard with filters, live updates and shared user data.",
+    "Separate server state (fetched data — cache, refetch, invalidate with a query library) from client state (UI: filters, selection — local or URL search params so views are shareable) and session state (auth/theme in context). Live updates patch the cache via websocket events. Keep derived values computed, not stored.",
+    ["Server state vs client state vs URL state", "Query cache + invalidation", "Websocket patches cache", "Derive, do not duplicate"], "realtime-with-websockets"),
+  // Backend
+  iq("iq_be_1", "Backend", 1, "What do HTTP status codes 200, 201, 400, 401, 403, 404 and 500 mean?",
+    "200 OK, 201 Created, 400 Bad Request (invalid input), 401 Unauthorized (not logged in — who are you?), 403 Forbidden (known user, not allowed), 404 Not Found, 500 Internal Server Error. Returning the right code is part of the API contract clients code against.",
+    ["2xx success, 4xx client fault, 5xx server fault", "401 vs 403 distinction", "Codes are contract"], "what-is-an-api"),
+  iq("iq_be_2", "Backend", 1, "Why must the server validate input even if the form already does?",
+    "Anyone can call the API directly with curl, bypassing your UI entirely. Client validation is user experience; server validation is security and data integrity. The server re-checks shape, length, types, auth and ownership on every request.",
+    ["Client is untrusted", "Direct API calls bypass UI", "Validate shape + ownership server-side"], "what-is-an-api"),
+  iq("iq_be_3", "Backend", 2, "How does JWT authentication work, end to end?",
+    "On login the server verifies the bcrypt-hashed password, then signs a token containing the user id and role with a secret. The client sends it as Authorization: Bearer <token>; middleware verifies the signature and expiry on protected routes. Anyone can read a JWT's payload — the signature only proves your server issued it — so no secrets inside, short expiry, HTTPS always.",
+    ["Hash verify → sign token", "Bearer header + middleware verify", "Payload is readable; signature is proof"], "authentication-and-jwt"),
+  iq("iq_be_4", "Backend", 2, "Design REST endpoints for a blog with posts and comments.",
+    "Resources as plural nouns: GET/POST /api/posts, GET/PATCH/DELETE /api/posts/:id, GET/POST /api/posts/:id/comments. Consistent JSON shapes, { error } on failure, correct status codes, pagination on lists, and ownership checks on every mutation.",
+    ["Nouns + methods as verbs", "Nested comments under posts", "Pagination + consistent errors"], "rest-api-design"),
+  iq("iq_be_5", "Backend", 3, "A payment webhook arrives twice. How do you stay correct?",
+    "Verify the signature first, then make handling idempotent: record processed event ids, check the order is still 'pending' before marking paid, and compare amount/currency against your own order record. Providers retry webhooks by design, so duplicates are normal traffic, not an attack.",
+    ["Verify signature", "Idempotency via event ids + state check", "Trust your DB amount, not the payload alone"], "payments-and-webhooks"),
+  iq("iq_be_6", "Backend", 4, "Your API is slow under load. Walk through your investigation.",
+    "Measure first: latency percentiles and error rate per route, then find where time goes — database queries (slow query log, missing indexes, N+1), external calls, or CPU. Fix the biggest term: index, cache hot reads, paginate, move slow work to a queue, scale stateless app servers horizontally. Re-measure after each change.",
+    ["Percentiles per route", "DB vs external vs CPU split", "Index/cache/queue/scale in order of evidence"], "observability-and-logging"),
+  // Database
+  iq("iq_db_1", "Database", 1, "SQL versus NoSQL — how do you choose for a new product?",
+    "SQL (PostgreSQL) gives strict schemas, relations and transactions — ideal for money, bookings and reporting. NoSQL documents (MongoDB) give flexible JSON-shaped records that read as a whole — ideal for feeds, catalogs and fast-evolving shapes. Choose by data shape and consistency needs, not fashion.",
+    ["Relations/transactions → SQL", "Documents/flexibility → NoSQL", "Shape decides"], "databases-and-mongodb"),
+  iq("iq_db_2", "Database", 1, "What is a database index and what does it cost?",
+    "An index is a sorted lookup structure (like a book index) that turns full scans into fast seeks on filtered/sorted columns. Costs: extra storage and slower writes, since every insert updates the index. Index your hot query paths, not every column.",
+    ["Seek instead of scan", "Write + storage cost", "Index hot paths"], "databases-and-mongodb"),
+  iq("iq_db_3", "Database", 2, "Explain the N+1 query problem and how to fix it.",
+    "Fetching a list then querying once per item (1 + N queries) — e.g. 50 posts, then 50 author lookups. Fixes: a JOIN in SQL, $lookup/populate or a single $in query in MongoDB, or a dataloader that batches. Spot it in query logs: many similar small queries per request.",
+    ["1 list query + N item queries", "Join / batch with $in", "Visible in query logs"], "sql-and-postgresql"),
+  iq("iq_db_4", "Database", 2, "When do you embed data in a document versus reference it?",
+    "Embed data read together and owned by the parent (a post's tags, an order's line items) for one fast read. Reference data that lives independently, is shared, or grows unboundedly (a post's author, a user's posts) to avoid duplication and giant documents. Model around your queries.",
+    ["Embed: read together, owned", "Reference: shared or unbounded", "Query patterns decide"], "databases-and-mongodb"),
+  iq("iq_db_5", "Database", 3, "How do transactions protect a money transfer?",
+    "A transaction groups writes atomically: debit one account and credit the other both commit or both roll back, so money never vanishes mid-transfer. Isolation levels control what concurrent transactions see; constraints (balance >= 0) are the last line of defence in the schema itself.",
+    ["Atomicity: all or nothing", "Isolation vs concurrency", "Constraints in schema"], "sql-and-postgresql"),
+  iq("iq_db_6", "Database", 4, "Your main table has 100M rows and queries are timing out. Options?",
+    "First confirm indexes match real query patterns and statistics are fresh. Then: archive cold data, partition by date/tenant, add read replicas for read load, cache hot results, and only then consider sharding by a key that matches access patterns. Each step trades complexity — measure which one the numbers demand.",
+    ["Indexes + stats first", "Archive/partition/replicas/cache", "Sharding last, keyed by access pattern"], "system-design-basics"),
+  // CSS
+  iq("iq_css_1", "CSS", 1, "Flexbox versus Grid — when do you reach for each?",
+    "Flexbox lays out in one direction (a row or a column): navbars, button groups, card internals. Grid lays out in two dimensions: page shells, galleries, dashboards. They compose — a Grid page full of Flexbox cards is the everyday pattern.",
+    ["One dimension → Flexbox", "Two dimensions → Grid", "Compose both"], "css-layout"),
+  iq("iq_css_2", "CSS", 1, "Explain the box model and box-sizing: border-box.",
+    "Every element is content + padding + border + margin. With the default content-box, width means content only, so padding adds size and layouts overflow. border-box makes width include padding and border — predictable sizing, which is why most resets set it globally.",
+    ["Content/padding/border/margin", "border-box = width includes padding+border", "Global reset standard"], "css-layout"),
+  iq("iq_css_3", "CSS", 2, "How do you build a responsive layout mobile-first?",
+    "Write base styles for small screens, then enhance with min-width media queries as space allows. Use fluid units (%, rem), max-width containers, Flexbox/Grid with minmax() and auto-fit, and let content — not device names — decide breakpoints. Test by resizing and on real phones.",
+    ["Base = mobile, min-width enhances", "Fluid units + minmax", "Content-driven breakpoints"], "responsive-design"),
+  iq("iq_css_4", "CSS", 2, "A modal must centre on screen and trap focus. How?",
+    "Centre with Flexbox/Grid on a fixed overlay (or margin auto with inset 0). For accessibility: role=dialog + aria-modal, move focus into the modal on open, keep Tab cycling inside, close on Escape, and return focus to the opener on close. Native <dialog> with showModal() gives much of this free.",
+    ["Fixed overlay + grid centring", "Focus trap + Escape + return focus", "Native dialog element"], "accessibility-basics"),
+  iq("iq_css_5", "CSS", 3, "How do you keep CSS maintainable in a large app?",
+    "Design tokens (CSS variables for colour/spacing/type), component-scoped styles (CSS Modules, Tailwind utilities, or styled components — pick one system), naming discipline, and deleting dead styles. Specificity wars are the smell: flat, single-class selectors keep overrides predictable.",
+    ["Tokens as CSS variables", "One styling system, component scope", "Flat specificity"], "css-layout"),
+  iq("iq_css_6", "CSS", 4, "A page feels janky while scrolling. CSS/rendering causes and fixes?",
+    "Likely layout thrash or expensive paint: animating width/top instead of transform/opacity, huge box-shadows/filters repainting, un-sized images causing layout shift. Fixes: animate transform/opacity (compositor-only), will-change sparingly, reserve image aspect-ratio, content-visibility for long pages, and profile with the Performance panel.",
+    ["Animate transform/opacity only", "Reserve space: aspect-ratio", "Profile paint/layout"], "responsive-design"),
+  // System Design
+  iq("iq_sd_1", "System Design", 1, "Design a URL shortener at a high level.",
+    "POST /shorten generates a short code (base62 of an id or random with collision check), stores code → long URL, returns the short link. GET /:code looks up and 302-redirects. Reads vastly outnumber writes, so cache hot codes; add rate limits, expiry and click counting via a queue so redirects stay fast.",
+    ["Generate + store mapping", "Redirect path optimised", "Cache hot codes, queue analytics"], "system-design-basics"),
+  iq("iq_sd_2", "System Design", 1, "What does a load balancer do and why do servers need to be stateless behind one?",
+    "A load balancer spreads requests across healthy app servers and stops sending traffic to dead ones. Stateless servers (session/data in DB or cache, not local memory) mean any server can handle any request, so you scale by adding machines and survive individual crashes.",
+    ["Spread + health checks", "Stateless = any server, any request", "Horizontal scaling"], "system-design-basics"),
+  iq("iq_sd_3", "System Design", 2, "Where would you add caching in a social feed, and what invalidation strategy?",
+    "CDN for static assets and public pages; Redis for hot feed pages and counts with short TTLs; per-user feeds are harder — cache with TTL and accept seconds of staleness, invalidate on the author's new post for followers' first page if freshness matters. Measure hit rate and staleness complaints.",
+    ["CDN public, Redis hot data", "Short TTL for feeds", "Invalidate on write where it matters"], "caching-and-cdn"),
+  iq("iq_sd_4", "System Design", 2, "Design a notification system (email + push) for 1M users.",
+    "Events enqueue jobs per channel; workers send via providers with retries/backoff and idempotency keys so users never get duplicates. Respect preferences and rate limits per user, batch digests for low-priority mail, dead-letter failures, and monitor queue depth and provider error rates.",
+    ["Queue per channel + workers", "Idempotent sends, retries", "Preferences, digests, DLQ"], "queues-and-background-jobs"),
+  iq("iq_sd_5", "System Design", 3, "How do you make a chat system realtime and reliable?",
+    "WebSockets for delivery with authenticated handshake and authorised rooms; persist every message to the database before broadcasting so offline users catch up over HTTP; presence via heartbeat with TTL; scale socket servers with a pub/sub backplane (Redis) so rooms work across machines.",
+    ["Persist first, broadcast second", "Auth + room authorisation", "Pub/sub backplane to scale"], "realtime-with-websockets"),
+  iq("iq_sd_6", "System Design", 4, "Your product goes viral: traffic 50x overnight. First 24 hours?",
+    "Protect the core: enable CDN caching aggressively, scale stateless app servers, check database connections/indexes and add read replicas or cache hot queries, queue non-critical work, shed load with rate limits on expensive endpoints, and watch error rate/latency dashboards. Communicate status; optimise properly after the spike.",
+    ["Cache + scale stateless tier", "DB: indexes, replicas, connection limits", "Queue + rate-limit to shed load", "Observe and communicate"], "observability-and-logging"),
+];
+const INTERVIEW_BY_ID = new Map(INTERVIEW_QUESTIONS.map((q) => [q.id, q]));
+const INTERVIEW_TOPICS = [...new Set(INTERVIEW_QUESTIONS.map((q) => q.topic))];
+
+// ----------------------------------------------------------------------------
 // 3. SEED DATA — fresh demo content. Used in demo mode, and inserted into
 //    MongoDB on first boot when the users collection is empty.
 // ----------------------------------------------------------------------------
 const hoursAgo = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 const daysAgo = (d) => hoursAgo(d * 24);
+const hoursFromNow = (h) => new Date(Date.now() + h * 3600e3).toISOString();
 
 function seedData() {
   const hash = (pw) => bcrypt.hashSync(pw, 10);
@@ -1540,6 +1855,8 @@ function seedData() {
     u.revisions = [];
     u.missions = {};
     u.challengeJoined = false;
+    u.reelQuizDone = [];
+    u.assessmentCooldowns = {};
     u.activity = u.role === "admin" ? {} : seededActivity(u.username, u.username === "maya" ? 0.72 : 0.5);
   }
   // Challenge participants (Maya has not joined yet, so she can try joining).
@@ -1580,7 +1897,167 @@ function seedData() {
     revision("python-first-steps", 2, new Date(Date.now() + 1 * 86400e3).toISOString()),
   ];
 
-  return { users, posts, comments, notifications, stories, groups, messages, mistakes, mentorRequests };
+  // ---- Phase 3 seed: reels, live sessions, mentor chat, interview, certs --
+  // Reels are text/code cards (no invented video links); learners can attach
+  // a real YouTube URL when they create their own reel.
+  const reel = (id, authorId, title, body, code, conceptSlug, bg, quizObj, likedBy, savedBy, createdAt) => ({
+    id, authorId, title, body, code, conceptSlug,
+    youtubeUrl: "", youtubeId: "", bg, quiz: quizObj, likedBy, savedBy, createdAt,
+  });
+  const reels = [
+    reel("r_flex_center", "u_sofia", "Centre anything with Flexbox in 3 lines",
+      "The layout question I get every week. Parent becomes flex, then justify + align do the rest — no margins, no absolute positioning hacks.",
+      ".parent {\n  display: flex;\n  justify-content: center;\n  align-items: center;\n}",
+      "css-layout", "linear-gradient(135deg,#e11d63,#7c3aed)",
+      { question: "Which property centres items along the main axis (row direction)?",
+        options: ["align-items", "justify-content", "gap", "flex-wrap"], answer: 1,
+        explanation: "justify-content works on the main axis; align-items handles the cross axis." },
+      ["u_maya", "u_kenji", "u_emma"], ["u_maya"], hoursAgo(2)),
+    reel("r_status_codes", "u_david", "401 vs 403 — never mix them up again",
+      "401 asks 'who are you?' (log in first). 403 says 'I know you, but no' (permission). Returning the right one saves your frontend hours of guessing.",
+      "401 -> not authenticated: log in\n403 -> authenticated, not allowed\n404 -> not found (or hidden on purpose)",
+      "what-is-an-api", "linear-gradient(135deg,#0f766e,#155e8a)",
+      { question: "A logged-in learner tries to open the admin panel and is refused. Correct status?",
+        options: ["401", "403", "404 only", "500"], answer: 1,
+        explanation: "Identity is known, permission is missing — that is 403 Forbidden." },
+      ["u_maya", "u_liam", "u_aisha", "u_priya"], ["u_liam"], hoursAgo(5)),
+    reel("r_map_filter", "u_kenji", "map + filter: the two array methods you will use daily",
+      "Transform with map, keep what matches with filter. Chain them and most list UIs write themselves — no manual loops, no mutation bugs.",
+      "const titles = posts\n  .filter((p) => p.type === 'project')\n  .map((p) => p.title);",
+      "javascript-basics", "linear-gradient(135deg,#7c3aed,#2563eb)",
+      { question: "What does [1,2,3,4].filter(n => n % 2 === 0) return?",
+        options: ["[1,3]", "[2,4]", "4", "[true,false,true,false]"], answer: 1,
+        explanation: "filter keeps items where the test is true — the even numbers." },
+      ["u_maya", "u_emma"], [], hoursAgo(9)),
+    reel("r_index", "u_aisha", "One index took my query from 900ms to 22ms",
+      "My tracker was scanning 80k documents per search. Indexing the fields I filter and sort by turned a full scan into a direct lookup. Measure, index, measure again.",
+      "db.prices.createIndex({ item: 1, date: -1 });\n// filter by item, newest first — now instant",
+      "databases-and-mongodb", "linear-gradient(135deg,#d97706,#dc2626)",
+      { question: "Why not index every column just in case?",
+        options: ["Indexes are illegal", "Each index slows writes and uses storage", "Indexes break queries", "Only one index is allowed"], answer: 1,
+        explanation: "Indexes trade write cost and storage for read speed — index hot paths, not everything." },
+      ["u_priya", "u_liam", "u_maya"], ["u_maya", "u_priya"], hoursAgo(14)),
+    reel("r_git_rescue", "u_priya", "Committed to the wrong branch? Breathe.",
+      "Git almost never loses work. Check git status, look at git log, and remember: small frequent commits make every rescue boring. QA taught me: the best bug is the one you can reproduce.",
+      "git status        # where am I?\ngit log --oneline # what happened?\ngit stash         # park work safely",
+      "git-and-github", "linear-gradient(135deg,#059669,#0ea5a4)",
+      { question: "Safest first move when Git confuses you?",
+        options: ["Delete the folder", "git status to see the current state", "Force push", "Reinstall Git"], answer: 1,
+        explanation: "Read the state before changing it — status and log explain most confusion." },
+      ["u_diego", "u_nora"], [], hoursAgo(20)),
+    reel("r_a11y_tab", "u_emma", "The 10-second accessibility test",
+      "Click your page, then press Tab repeatedly. Can you reach every button? Can you SEE where focus is? If not, keyboard users are locked out — fix the outline, keep native buttons.",
+      "/* Never do this without a replacement: */\n:focus { outline: none; }\n/* Do this instead: */\n:focus-visible { outline: 3px solid #2dd4bf; }",
+      "accessibility-basics", "linear-gradient(135deg,#0891b2,#059669)",
+      { question: "Removing focus outlines without replacement mainly harms…",
+        options: ["Search engines", "Keyboard users who cannot see where they are", "Load speed", "Nobody"], answer: 1,
+        explanation: "Visible focus is the keyboard user's cursor." },
+      ["u_sofia", "u_maya", "u_kenji"], ["u_emma"], hoursAgo(27)),
+    reel("r_python_dict", "u_nora", "List of dictionaries = a table in Python",
+      "The moment data clicked for me: each row is a dict, the table is a list. That is also exactly the shape JSON APIs return, so the skill transfers everywhere.",
+      "learners = [\n  {\"name\": \"Maya\", \"xp\": 860},\n  {\"name\": \"Kenji\", \"xp\": 1950},\n]\nnames = [l[\"name\"] for l in learners]",
+      "python-lists-and-dictionaries", "linear-gradient(135deg,#db2777,#d97706)",
+      { question: "user.get('email', 'unknown') returns what if the key is missing?",
+        options: ["KeyError", "'unknown'", "None always", "The whole dict"], answer: 1,
+        explanation: ".get with a default avoids KeyError crashes on missing keys." },
+      ["u_lucas", "u_maya"], [], hoursAgo(34)),
+    reel("r_cache", "u_david", "Cache like you mean it: static forever, private never",
+      "Hashed assets can cache for a year because the URL changes with content. Account pages must never enter a shared cache. Freshness class first, TTL second.",
+      "# app.a1b2c3.js\nCache-Control: public, max-age=31536000, immutable\n# /account\nCache-Control: private, no-store",
+      "caching-and-cdn", "linear-gradient(135deg,#0b1f3a,#155e8a)",
+      { question: "Why is a year-long cache safe for hashed asset files?",
+        options: ["Browsers ignore it", "New content gets a new URL, so stale copies are never requested", "It encrypts the file", "CDNs require it"], answer: 1,
+        explanation: "Content-addressed URLs make stale copies unreachable." },
+      ["u_aisha", "u_sofia"], ["u_aisha"], hoursAgo(42)),
+  ];
+  const reelComments = [
+    { id: "rc1", reelId: "r_flex_center", authorId: "u_maya", body: "The justify vs align distinction finally stuck. Saving this one!", createdAt: hoursAgo(1) },
+    { id: "rc2", reelId: "r_status_codes", authorId: "u_liam", body: "Used this in my quiz API today — 403 for other people's quizzes, 401 when logged out.", createdAt: hoursAgo(4) },
+    { id: "rc3", reelId: "r_index", authorId: "u_david", body: "Measure → index → measure again. That loop is the whole job. Great reel, Aisha.", createdAt: hoursAgo(12) },
+  ];
+
+  const liveSession = (id, title, topic, description, hostId, startsAt, status, participantIds, room) => ({
+    id, title, topic, description, hostId, startsAt, status, participantIds,
+    jitsiRoom: room, jitsiUrl: `https://meet.jit.si/${room}`,
+    createdAt: hoursAgo(30), endedAt: status === "ended" ? hoursAgo(49) : null,
+  });
+  const liveSessions = [
+    liveSession("live_sofia_css", "CSS Layout Clinic — bring your stuck layouts",
+      "CSS", "Live screen-share clinic: Flexbox and Grid problems fixed together. Bring one layout you are stuck on; beginners very welcome.",
+      "u_sofia", hoursAgo(0.5), "live",
+      ["u_sofia", "u_maya", "u_kenji", "u_emma", "u_diego"],
+      "kovimera-css-layout-clinic-demo"),
+    liveSession("live_david_api", "Design Your First API — live review session",
+      "Backend", "Post your endpoint designs and we review resources, status codes and error shapes together before you build them.",
+      "u_david", hoursFromNow(26), "upcoming",
+      ["u_david", "u_liam", "u_aisha"],
+      "kovimera-design-your-first-api-demo"),
+    liveSession("live_nora_python", "Python CSV Party — clean real data together",
+      "Python", "Bring a messy CSV (or use ours) and we clean, group and summarise it live with dictionaries and the csv module.",
+      "u_nora", hoursFromNow(50), "upcoming",
+      ["u_nora", "u_lucas", "u_maya"],
+      "kovimera-python-csv-party-demo"),
+    liveSession("live_priya_testing", "Testing Habits That Actually Stick",
+      "Testing", "Smoke tests, edge cases and calm debugging — recording notes are in the Backend & APIs group.",
+      "u_priya", hoursAgo(50), "ended",
+      ["u_priya", "u_maya", "u_liam", "u_aisha"],
+      "kovimera-testing-habits-demo"),
+  ];
+  const liveMessages = [
+    { id: "lm1", sessionId: "live_sofia_css", authorId: "u_sofia", body: "Welcome everyone! Drop your stuck layout in chat and I will share my screen. 🎨", createdAt: hoursAgo(0.45) },
+    { id: "lm2", sessionId: "live_sofia_css", authorId: "u_maya", body: "My bakery menu grid overflows on small phones — auto-fit minmax question!", createdAt: hoursAgo(0.4) },
+    { id: "lm3", sessionId: "live_sofia_css", authorId: "u_kenji", body: "Same issue last week. minmax(180px, 1fr) with a smaller minimum fixed mine.", createdAt: hoursAgo(0.35) },
+    { id: "lm4", sessionId: "live_sofia_css", authorId: "u_sofia", body: "Exactly — let us look at Maya's grid together, then Emma's focus-order question.", createdAt: hoursAgo(0.3) },
+  ];
+
+  const mentorChats = [
+    {
+      id: "mc_maya_api", userId: "u_maya",
+      title: "Why does my fetch return undefined?",
+      conceptSlug: "fetch-and-json", hintLevel: 1,
+      messages: [
+        { role: "user", text: "Why does my fetch return undefined when I log the posts?", createdAt: hoursAgo(6) },
+        { role: "mentor", text: "Good question to slow down on. Before I hint: when your code runs, what do you think fetch() itself hands back immediately — the data, or something that represents data arriving later? And where exactly is your console.log sitting relative to the await?", createdAt: hoursAgo(6) },
+      ],
+      createdAt: hoursAgo(6), updatedAt: hoursAgo(6),
+    },
+  ];
+
+  const interviewSessions = [
+    {
+      id: "is_maya_1", userId: "u_maya", topic: "JavaScript", level: 1,
+      status: "completed",
+      questionIds: ["iq_js_1", "iq_js_2", "iq_js_3"],
+      answers: [
+        { questionId: "iq_js_1", answer: "const cannot be reassigned, let is block scoped and can change, var is old function scoped.", selfRating: 4, answeredAt: daysAgo(1) },
+        { questionId: "iq_js_2", answer: "=== checks type too, == converts. I always use ===.", selfRating: 5, answeredAt: daysAgo(1) },
+        { questionId: "iq_js_3", answer: "A closure remembers variables from where the function was made, like a counter keeping its count private.", selfRating: 3, answeredAt: daysAgo(1) },
+      ],
+      score: 80, createdAt: daysAgo(1), completedAt: daysAgo(1),
+    },
+  ];
+
+  const assessments = [];
+  // Maya's demo certificate so the public verify page works out of the box.
+  const mayaCss = byUsernameSeed("maya").verifiedSkills.find((s) => s.name === "CSS Layout");
+  if (mayaCss) {
+    mayaCss.certificateCode = "KV-DEMO-CSS-2026";
+    mayaCss.verifiedAt = daysAgo(3);
+  }
+  const certificates = [
+    {
+      id: "cert_maya_css", code: "KV-DEMO-CSS-2026", userId: "u_maya",
+      skillName: "CSS Layout", score: 92, level: 1, issuedAt: daysAgo(3),
+      projectTitle: "Neighbourhood Bakery Site", projectLiveUrl: "", projectGithubUrl: "",
+    },
+  ];
+
+  return {
+    users, posts, comments, notifications, stories, groups, messages,
+    mistakes, mentorRequests,
+    reels, reelComments, liveSessions, liveMessages, mentorChats,
+    interviewSessions, assessments, certificates,
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -1589,7 +2066,9 @@ function seedData() {
 //    Collections mirror the in-memory shapes (document _id === record id).
 // ----------------------------------------------------------------------------
 const COLLECTIONS = ["users", "posts", "comments", "notifications",
-  "stories", "groups", "messages", "mistakes", "mentorRequests"];
+  "stories", "groups", "messages", "mistakes", "mentorRequests",
+  "reels", "reelComments", "liveSessions", "liveMessages", "mentorChats",
+  "interviewSessions", "assessments", "certificates"];
 let db = Object.fromEntries(COLLECTIONS.map((name) => [name, []]));
 let mongoCollections = null;
 
@@ -1638,30 +2117,58 @@ async function initData() {
     for (const name of COLLECTIONS) {
       if (name !== "users") db[name] = await load(name);
     }
-    // Phase 1 → Phase 2 upgrade: an existing database has users but none of
-    // the new collections. Seed just those (ids reference the seed users,
-    // which a Phase 1 database already contains) and backfill user fields.
+    // Phase 1 → 2 → 3 upgrade: an existing database has users but none of a
+    // newer phase's collections. Seed just those (ids reference the seed
+    // users, which earlier-phase databases already contain) and backfill
+    // user fields. Each phase upgrades independently, so a Phase 1 database
+    // gains Phase 2 + 3 content in one boot, a Phase 2 database gains 3.
     const phase2Collections = ["stories", "groups", "messages", "mistakes", "mentorRequests"];
-    if (phase2Collections.every((name) => db[name].length === 0)) {
-      const seed = seedData();
-      for (const name of phase2Collections) {
-        db[name] = seed[name];
-        if (db[name].length) {
-          await mongoCollections[name].insertMany(db[name].map((d) => ({ ...d, _id: d.id })));
+    const phase3Collections = ["reels", "reelComments", "liveSessions", "liveMessages",
+      "mentorChats", "interviewSessions", "assessments", "certificates"];
+    const seed = seedData();
+    const seedById = new Map(seed.users.map((u) => [u.id, u]));
+    let upgraded = false;
+    for (const [phase, names] of [[2, phase2Collections], [3, phase3Collections]]) {
+      if (names.every((name) => db[name].length === 0)) {
+        for (const name of names) {
+          db[name] = seed[name];
+          if (db[name].length) {
+            await mongoCollections[name].insertMany(db[name].map((d) => ({ ...d, _id: d.id })));
+          }
+        }
+        upgraded = true;
+        console.log(`[${CONFIG.name}] MongoDB upgraded to Phase ${phase} collections.`);
+      }
+    }
+    // Backfill fields newer phases rely on (only fills what is missing,
+    // never overwrites real user data). The demo certificate code is also
+    // attached to Maya's seeded CSS Layout skill when Phase 3 was just
+    // seeded, so the public verify page works after an upgrade too.
+    for (const u of db.users) {
+      const seeded = seedById.get(u.id);
+      let changed = false;
+      const fill = (key, value) => {
+        if (u[key] === undefined || u[key] === null) { u[key] = value; changed = true; }
+      };
+      fill("track", seeded ? seeded.track : TRACK_WEB);
+      fill("endorsements", seeded ? seeded.endorsements : []);
+      fill("revisions", seeded ? seeded.revisions : []);
+      fill("missions", {});
+      fill("activity", seeded ? seeded.activity : {});
+      fill("challengeJoined", seeded ? seeded.challengeJoined : false);
+      fill("reelQuizDone", []);
+      fill("assessmentCooldowns", {});
+      if (upgraded && seeded) {
+        for (const seededSkill of seeded.verifiedSkills || []) {
+          const mine = (u.verifiedSkills || []).find((s) => s.name === seededSkill.name);
+          if (mine && seededSkill.certificateCode && !mine.certificateCode) {
+            mine.certificateCode = seededSkill.certificateCode;
+            mine.verifiedAt = mine.verifiedAt || seededSkill.verifiedAt;
+            changed = true;
+          }
         }
       }
-      const seedById = new Map(seed.users.map((u) => [u.id, u]));
-      for (const u of db.users) {
-        const seeded = seedById.get(u.id);
-        u.track = u.track || (seeded ? seeded.track : TRACK_WEB);
-        u.endorsements = u.endorsements || (seeded ? seeded.endorsements : []);
-        u.revisions = u.revisions || (seeded ? seeded.revisions : []);
-        u.missions = u.missions || {};
-        u.activity = u.activity || (seeded ? seeded.activity : {});
-        if (u.challengeJoined === undefined) u.challengeJoined = seeded ? seeded.challengeJoined : false;
-        await persist("users", u);
-      }
-      console.log(`[${CONFIG.name}] MongoDB upgraded to Phase 2 collections.`);
+      if (changed) await persist("users", u);
     }
     console.log(`[${CONFIG.name}] MongoDB connected — loaded ${db.users.length} users, ${db.posts.length} posts.`);
   }
@@ -1954,11 +2461,344 @@ function challengePayload(viewer) {
   };
 }
 
+// ---- Phase 3 helpers ---------------------------------------------------------
+const shuffle = (list) => {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+};
+const REEL_GRADIENTS = [
+  "linear-gradient(135deg,#0ea5a4,#155e8a)",
+  "linear-gradient(135deg,#e11d63,#7c3aed)",
+  "linear-gradient(135deg,#d97706,#dc2626)",
+  "linear-gradient(135deg,#059669,#0ea5a4)",
+  "linear-gradient(135deg,#2563eb,#7c3aed)",
+  "linear-gradient(135deg,#0b1f3a,#155e8a)",
+];
+
+// Accept only real YouTube URLs (watch / shorts / embed / live / youtu.be)
+// and extract the video id; anything else is rejected by the caller.
+function parseYouTubeUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { return null; }
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
+  let id = "";
+  if (host === "youtu.be") {
+    id = url.pathname.split("/").filter(Boolean)[0] || "";
+  } else if (host === "youtube.com" || host === "m.youtube.com" || host === "music.youtube.com") {
+    if (url.pathname === "/watch") id = url.searchParams.get("v") || "";
+    else {
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (["shorts", "embed", "live", "v"].includes(parts[0])) id = parts[1] || "";
+    }
+  } else return null;
+  if (!/^[A-Za-z0-9_-]{6,20}$/.test(id)) return null;
+  return id;
+}
+
+function publicReel(r, viewer) {
+  const conceptObj = r.conceptSlug ? CONCEPT_BY_SLUG.get(r.conceptSlug) : null;
+  return {
+    id: r.id, title: r.title, body: r.body, code: r.code || "",
+    conceptSlug: r.conceptSlug || null,
+    conceptTitle: conceptObj ? conceptObj.title : null,
+    youtubeUrl: r.youtubeUrl || "", youtubeId: r.youtubeId || "",
+    bg: r.bg || REEL_GRADIENTS[0],
+    author: miniUser(byId(db.users, r.authorId), viewer),
+    likeCount: (r.likedBy || []).length,
+    liked: viewer ? (r.likedBy || []).includes(viewer.id) : false,
+    saveCount: (r.savedBy || []).length,
+    saved: viewer ? (r.savedBy || []).includes(viewer.id) : false,
+    commentCount: db.reelComments.filter((c) => c.reelId === r.id).length,
+    // Correct answer + explanation stay server-side until the quiz is tried.
+    quiz: r.quiz ? { question: r.quiz.question, options: r.quiz.options } : null,
+    quizDone: viewer ? (viewer.reelQuizDone || []).includes(r.id) : false,
+    createdAt: r.createdAt,
+  };
+}
+function publicReelComment(c, viewer = null) {
+  return {
+    id: c.id, body: c.body,
+    author: miniUser(byId(db.users, c.authorId), viewer),
+    createdAt: c.createdAt,
+  };
+}
+
+function publicLiveSession(s, viewer) {
+  const participants = (s.participantIds || [])
+    .map((id) => byId(db.users, id)).filter(Boolean)
+    .map((u) => miniUser(u, viewer));
+  return {
+    id: s.id, title: s.title, topic: s.topic || "",
+    description: s.description || "",
+    host: miniUser(byId(db.users, s.hostId), viewer),
+    startsAt: s.startsAt, status: s.status,
+    participantCount: participants.length, participants,
+    joined: viewer ? (s.participantIds || []).includes(viewer.id) : false,
+    isHost: viewer ? s.hostId === viewer.id : false,
+    jitsiUrl: s.jitsiUrl,
+  };
+}
+function publicLiveMessage(m, viewer = null) {
+  return {
+    id: m.id, body: m.body,
+    author: miniUser(byId(db.users, m.authorId), viewer),
+    createdAt: m.createdAt,
+  };
+}
+
+// -- AI mentor (hint mode) -----------------------------------------------------
+// The mentor never hands over the final answer in chat: stage 0 asks a
+// guiding question, stage 1 gives a stronger clue, stage 2+ walks through
+// the approach — and only then may the learner reveal the model answer.
+const MENTOR_STOPWORDS = new Set([
+  "the", "a", "an", "is", "are", "how", "what", "why", "when", "where",
+  "which", "does", "do", "did", "can", "could", "should", "would", "my",
+  "me", "i", "in", "on", "of", "to", "for", "and", "or", "with", "this",
+  "that", "it", "its", "be", "am", "was", "were", "have", "has", "get",
+  "got", "not", "no", "yes", "help", "please", "explain", "understand",
+  "work", "works", "working", "use", "using", "used", "make", "made",
+]);
+const stemWord = (w) => w.replace(/(ing|edly|edly|ed|es|s)$/, "");
+function matchConceptForMessage(message) {
+  const words = String(message || "").toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ").split(/[\s-]+/)
+    .filter((w) => w.length > 1 && !MENTOR_STOPWORDS.has(w))
+    .map(stemWord);
+  if (!words.length) return null;
+  let best = null;
+  let bestScore = 0;
+  for (const c of ORDERED_CONCEPTS) {
+    const titleWords = c.title.toLowerCase().replace(/[^a-z0-9\s-]/g, " ")
+      .split(/[\s-]+/).filter(Boolean).map(stemWord);
+    const slugWords = c.slug.split("-").map(stemWord);
+    const topicWords = c.topic.toLowerCase().split(/\s+/).map(stemWord);
+    const summaryWords = new Set(c.summary.toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, " ").split(/[\s-]+/).filter(Boolean).map(stemWord));
+    let score = 0;
+    for (const w of words) {
+      if (titleWords.includes(w)) score += 3;
+      if (slugWords.includes(w)) score += 2;
+      if (topicWords.includes(w)) score += 2;
+      if (summaryWords.has(w)) score += 1;
+    }
+    if (score > bestScore) { bestScore = score; best = c; }
+  }
+  return bestScore >= 2 ? best : null;
+}
+
+function guidedMentorReply(conceptObj, stage, message) {
+  if (!conceptObj) {
+    if (stage === 0) {
+      return "Let us think it through together before I hint. What have you tried so far, and what exactly did you expect to happen versus what actually happened? Naming the gap between those two usually points at the cause.";
+    }
+    if (stage === 1) {
+      return "Stronger clue: break the problem into input → steps → output. Which of those three is misbehaving? Test the smallest piece in isolation — log the input, run one step, check the output — and tell me where reality first disagrees with your expectation.";
+    }
+    return "Let us walk the approach: (1) reproduce the problem with the smallest example, (2) read the first error or wrong value literally, (3) change one thing at a time and retest. Try that sequence on your case — and if you want, you can now reveal a model walkthrough below.";
+  }
+  const flowLabels = (conceptObj.lesson.flow || []).map((f) => f.label);
+  if (stage === 0) {
+    return `This connects to "${conceptObj.title}". Before I hint: in your own words, what do you think happens first here — and what is the input and the output? A rough guess is perfect; we will sharpen it together.`;
+  }
+  if (stage === 1) {
+    const firstSteps = flowLabels.slice(0, 2).join(" → ");
+    return `Stronger clue from "${conceptObj.title}": think of it as a sequence — ${firstSteps} → … . Which of those steps is your question really about? ${conceptObj.lesson.why.split(". ")[0]}. Try applying that to your case and tell me what you get.`;
+  }
+  const sequence = flowLabels.join(" → ");
+  return `Let us walk the approach for "${conceptObj.title}": ${sequence}. Work through those steps in order on your exact case, checking each one before moving on. You have earned the full model answer now — reveal it below whenever you are ready, then try explaining it back in your own words.`;
+}
+
+function mentorRevealAnswer(conceptObj, chat) {
+  if (!conceptObj) {
+    const lastQuestion = [...(chat.messages || [])].reverse()
+      .find((m) => m.role === "user");
+    return [
+      "Model walkthrough:",
+      "1) Reproduce the problem with the smallest possible example.",
+      "2) Read the first error or wrong value literally — it usually names the broken step.",
+      "3) Split the work into input → steps → output and test each piece alone (log values at each boundary).",
+      "4) Change one thing, retest, repeat. When it works, explain why in one sentence — that sentence is the lesson.",
+      lastQuestion ? `Applied to your question ("${lastQuestion.text.slice(0, 140)}"), start by isolating the smallest input that still shows the problem.` : "",
+    ].filter(Boolean).join("\n");
+  }
+  const flowText = (conceptObj.lesson.flow || [])
+    .map((f) => `${f.label} (${f.sub})`).join(" → ");
+  return [
+    `${conceptObj.title} — model answer`,
+    "",
+    conceptObj.lesson.what,
+    "",
+    `How it works: ${conceptObj.lesson.how}`,
+    "",
+    `Flow: ${flowText}`,
+    "",
+    `Example:\n${conceptObj.lesson.code.code}`,
+  ].join("\n");
+}
+
+// Gemini call for hint-mode replies. Returns null on ANY problem so the
+// caller falls back to the guided reply; the key never leaves this header.
+async function geminiMentorReply({ conceptObj, stage, chat, message }) {
+  const stageRule = stage === 0
+    ? "This is hint 1 of 3. Ask ONE guiding question that helps the learner think. Do NOT give the answer, do NOT explain the solution, do NOT include code that solves it."
+    : stage === 1
+      ? "This is hint 2 of 3. Give a stronger clue pointing at the key idea or first step, but still do NOT give the final answer or complete solution."
+      : "This is hint 3. Walk through the approach step by step, but stop just short of the final answer — the learner can reveal the model answer separately.";
+  const context = conceptObj
+    ? `Relevant concept: "${conceptObj.title}". What: ${conceptObj.lesson.what} Why: ${conceptObj.lesson.why} How: ${conceptObj.lesson.how}`
+    : "No specific concept matched; use general Socratic tutoring.";
+  const history = (chat.messages || []).slice(-8)
+    .map((m) => `${m.role === "user" ? "Learner" : "Mentor"}: ${m.text}`).join("\n");
+  const prompt = [
+    "You are the Kovimera AI mentor, a warm Socratic tutor for programming learners.",
+    "HARD RULE: hint mode only — never hand over the final answer in chat.",
+    stageRule,
+    context,
+    history ? `Conversation so far:\n${history}` : "",
+    `Learner: ${message}`,
+    "Reply in at most 120 words, friendly and concrete. End with a question or a small next step for the learner to try.",
+  ].filter(Boolean).join("\n\n");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.6, maxOutputTokens: 400 },
+        }),
+        signal: controller.signal,
+      });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text || "").join("").trim();
+    return text || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function publicMentorChatSummary(chat) {
+  return {
+    id: chat.id, title: chat.title, conceptSlug: chat.conceptSlug || null,
+    updatedAt: chat.updatedAt, messageCount: (chat.messages || []).length,
+  };
+}
+function publicMentorChat(chat) {
+  const hintLevel = Math.min(3, chat.hintLevel || 0);
+  return {
+    id: chat.id, title: chat.title, conceptSlug: chat.conceptSlug || null,
+    messages: chat.messages || [],
+    hintLevel, canShowAnswer: hintLevel >= 2,
+  };
+}
+
+// -- Interview practice ----------------------------------------------------------
+function weakTopicsFromAnswers(answers) {
+  // answers: [{ questionId, selfRating }] → topics averaging ≤ 3, weakest first.
+  const byTopic = new Map();
+  for (const a of answers) {
+    const q = INTERVIEW_BY_ID.get(a.questionId);
+    if (!q) continue;
+    const entry = byTopic.get(q.topic) || { topic: q.topic, total: 0, count: 0, conceptSlug: q.conceptSlug, worst: 6 };
+    entry.total += a.selfRating;
+    entry.count += 1;
+    if (a.selfRating < entry.worst) { entry.worst = a.selfRating; entry.conceptSlug = q.conceptSlug; }
+    byTopic.set(q.topic, entry);
+  }
+  return [...byTopic.values()]
+    .map((e) => ({
+      topic: e.topic,
+      avgRating: Math.round((e.total / e.count) * 100) / 100,
+      conceptSlug: e.conceptSlug,
+    }))
+    .filter((e) => e.avgRating <= 3)
+    .sort((a, b) => a.avgRating - b.avgRating);
+}
+function interviewSessionPayload(session, { withAnswers = false } = {}) {
+  const answeredIds = new Set((session.answers || []).map((a) => a.questionId));
+  const payload = {
+    id: session.id, topic: session.topic, level: session.level,
+    status: session.status, createdAt: session.createdAt,
+    completedAt: session.completedAt || null,
+    score: session.score === undefined ? null : session.score,
+    answeredCount: (session.answers || []).length,
+    totalCount: (session.questionIds || []).length,
+    weakTopics: weakTopicsFromAnswers(session.answers || []),
+    questions: (session.questionIds || [])
+      .map((id) => INTERVIEW_BY_ID.get(id)).filter(Boolean)
+      .map((q) => ({
+        id: q.id, topic: q.topic, level: q.level, question: q.question,
+        conceptSlug: q.conceptSlug, answered: answeredIds.has(q.id),
+      })),
+  };
+  if (withAnswers) {
+    payload.answers = (session.answers || []).map((a) => ({
+      questionId: a.questionId, answer: a.answer,
+      selfRating: a.selfRating, answeredAt: a.answeredAt,
+    }));
+  }
+  return payload;
+}
+
+// -- Assessments & certificates ---------------------------------------------------
+const ASSESSMENT_LEVELS = [0, 1, 2, 3, 4, 5];
+const skillNameForLevel = (level) =>
+  `Level ${level} · ${(LEVEL_TITLES[level] || `Level ${level}`).split(" — ")[0]}`;
+function cooldownUntilFor(user, level) {
+  const stored = (user.assessmentCooldowns || {})[level];
+  if (stored && new Date(stored).getTime() > Date.now()) return stored;
+  // Also derive from the last failed attempt, so cooldowns survive even if
+  // the user record was written by an older phase.
+  const lastFailed = db.assessments
+    .filter((a) => a.userId === user.id && a.level === level && a.status === "failed")
+    .sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)))[0];
+  if (lastFailed && lastFailed.cooldownUntil &&
+      new Date(lastFailed.cooldownUntil).getTime() > Date.now()) {
+    return lastFailed.cooldownUntil;
+  }
+  return null;
+}
+function publicCertificate(cert) {
+  return {
+    id: cert.id, code: cert.code, skillName: cert.skillName,
+    score: cert.score, level: cert.level, issuedAt: cert.issuedAt,
+    projectTitle: cert.projectTitle || "",
+    projectLiveUrl: cert.projectLiveUrl || "",
+    projectGithubUrl: cert.projectGithubUrl || "",
+    verifyUrl: `/verify/${cert.code}`,
+  };
+}
+function newCertificateCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const chunk = () => Array.from({ length: 4 },
+    () => alphabet[Math.floor(Math.random() * alphabet.length)]).join("");
+  let code = `KV-${chunk()}-${chunk()}`;
+  while (db.certificates.some((c) => c.code === code)) code = `KV-${chunk()}-${chunk()}`;
+  return code;
+}
+const isHttpUrl = (v) => {
+  try {
+    const u = new URL(v);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch { return false; }
+};
+
 // ----------------------------------------------------------------------------
 // 6. ROUTES
 // ----------------------------------------------------------------------------
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 2 });
+  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 3 });
 });
 
 // ---- Auth -------------------------------------------------------------------
@@ -1986,6 +2826,7 @@ app.post("/api/auth/register", wrap(async (req, res) => {
     following: [], savedPostIds: [], progress: {}, verifiedSkills: [], projects: [],
     track, endorsements: [], revisions: [], missions: {},
     activity: { [dateKey()]: 1 }, challengeJoined: false,
+    reelQuizDone: [], assessmentCooldowns: {},
   };
   db.users.push(user);
   await persist("users", user);
@@ -2800,6 +3641,747 @@ app.post("/api/challenge/join", requireAuth, wrap(async (req, res) => {
   const challenge = challengePayload(req.user);
   res.json({ joined: challenge.joined, participants: challenge.participants, challenge });
 }));
+
+// ---- Phase 3: Reels ---------------------------------------------------------------
+app.get("/api/reels", optionalAuth, (req, res) => {
+  const reels = [...db.reels]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((r) => publicReel(r, req.user));
+  res.json({ reels });
+});
+
+app.post("/api/reels", requireAuth, wrap(async (req, res) => {
+  const title = clean(req.body?.title, 140);
+  const body = clean(req.body?.body, 2000);
+  const code = typeof req.body?.code === "string" ? req.body.code.trim().slice(0, 2000) : "";
+  const conceptSlug = clean(req.body?.conceptSlug, 80) || null;
+  const youtubeUrl = clean(req.body?.youtubeUrl, 500);
+  if (!title) return res.status(400).json({ error: "Title is required" });
+  if (!body) return res.status(400).json({ error: "Body is required" });
+  const conceptObj = conceptSlug ? CONCEPT_BY_SLUG.get(conceptSlug) : null;
+  if (conceptSlug && !conceptObj) return res.status(400).json({ error: "Concept not found" });
+  let youtubeId = "";
+  if (youtubeUrl) {
+    youtubeId = parseYouTubeUrl(youtubeUrl) || "";
+    if (!youtubeId) {
+      return res.status(400).json({ error: "youtubeUrl must be a valid YouTube link" });
+    }
+  }
+  // Quiz: accept a supplied one, else reuse the concept's first quiz item,
+  // else a generic reflection question — every reel stays quizzable.
+  let quizObj = null;
+  const supplied = req.body?.quiz;
+  if (supplied && typeof supplied === "object") {
+    const question = clean(supplied.question, 500);
+    const options = Array.isArray(supplied.options)
+      ? supplied.options.map((o) => clean(String(o), 200)).filter(Boolean).slice(0, 6)
+      : [];
+    const answer = Number(supplied.answer);
+    if (!question || options.length < 2 ||
+        !Number.isInteger(answer) || answer < 0 || answer >= options.length) {
+      return res.status(400).json({ error: "Quiz needs a question, at least 2 options and a valid answer index" });
+    }
+    quizObj = {
+      question, options, answer,
+      explanation: clean(supplied.explanation, 1000) || "Review the reel and try the concept lesson for the full reasoning.",
+    };
+  } else if (conceptObj && conceptObj.lesson.quiz && conceptObj.lesson.quiz[0]) {
+    const item = conceptObj.lesson.quiz[0];
+    quizObj = { question: item.q, options: item.options, answer: item.answer, explanation: item.explain };
+  } else {
+    quizObj = {
+      question: "What is the best next step after watching this reel?",
+      options: ["Try it in a tiny example yourself", "Forget it immediately", "Only watch more reels"],
+      answer: 0,
+      explanation: "Trying the idea in your own small example is what turns watching into learning.",
+    };
+  }
+  const reelObj = {
+    id: `r_${randomUUID()}`, authorId: req.user.id, title, body, code,
+    conceptSlug, youtubeUrl, youtubeId,
+    bg: clean(req.body?.bg, 200) ||
+      REEL_GRADIENTS[title.length % REEL_GRADIENTS.length],
+    quiz: quizObj, likedBy: [], savedBy: [],
+    createdAt: new Date().toISOString(),
+  };
+  db.reels.unshift(reelObj);
+  await persist("reels", reelObj);
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.status(201).json({ reel: publicReel(reelObj, req.user) });
+}));
+
+app.post("/api/reels/:id/like", requireAuth, wrap(async (req, res) => {
+  const reelObj = byId(db.reels, req.params.id);
+  if (!reelObj) return res.status(404).json({ error: "Reel not found" });
+  reelObj.likedBy = reelObj.likedBy || [];
+  const idx = reelObj.likedBy.indexOf(req.user.id);
+  let liked;
+  if (idx >= 0) { reelObj.likedBy.splice(idx, 1); liked = false; }
+  else {
+    reelObj.likedBy.push(req.user.id); liked = true;
+    await notify(reelObj.authorId, req.user, "reaction",
+      `${req.user.name} liked your reel "${reelObj.title}"`);
+  }
+  await persist("reels", reelObj);
+  res.json({ liked, likeCount: reelObj.likedBy.length });
+}));
+
+app.post("/api/reels/:id/save", requireAuth, wrap(async (req, res) => {
+  const reelObj = byId(db.reels, req.params.id);
+  if (!reelObj) return res.status(404).json({ error: "Reel not found" });
+  reelObj.savedBy = reelObj.savedBy || [];
+  const idx = reelObj.savedBy.indexOf(req.user.id);
+  let saved;
+  if (idx >= 0) { reelObj.savedBy.splice(idx, 1); saved = false; }
+  else { reelObj.savedBy.push(req.user.id); saved = true; }
+  await persist("reels", reelObj);
+  res.json({ saved, saveCount: reelObj.savedBy.length });
+}));
+
+app.get("/api/reels/:id/comments", optionalAuth, (req, res) => {
+  const reelObj = byId(db.reels, req.params.id);
+  if (!reelObj) return res.status(404).json({ error: "Reel not found" });
+  const comments = db.reelComments
+    .filter((c) => c.reelId === reelObj.id)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((c) => publicReelComment(c, req.user));
+  res.json({ comments });
+});
+
+app.post("/api/reels/:id/comments", requireAuth, wrap(async (req, res) => {
+  const reelObj = byId(db.reels, req.params.id);
+  if (!reelObj) return res.status(404).json({ error: "Reel not found" });
+  const body = clean(req.body?.body, 1000);
+  if (!body) return res.status(400).json({ error: "Comment body is required" });
+  const commentObj = {
+    id: `rc_${randomUUID()}`, reelId: reelObj.id, authorId: req.user.id, body,
+    createdAt: new Date().toISOString(),
+  };
+  db.reelComments.push(commentObj);
+  await persist("reelComments", commentObj);
+  await notify(reelObj.authorId, req.user, "comment",
+    `${req.user.name} commented on your reel`);
+  markMission(req.user, "community");
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.status(201).json({ comment: publicReelComment(commentObj, req.user) });
+}));
+
+app.post("/api/reels/:id/quiz", requireAuth, wrap(async (req, res) => {
+  const reelObj = byId(db.reels, req.params.id);
+  if (!reelObj) return res.status(404).json({ error: "Reel not found" });
+  if (!reelObj.quiz) return res.status(400).json({ error: "This reel has no quiz" });
+  const choice = Number(req.body?.choice);
+  if (!Number.isInteger(choice) || choice < 0 || choice >= reelObj.quiz.options.length) {
+    return res.status(400).json({ error: "choice must be a valid option index" });
+  }
+  const correct = choice === reelObj.quiz.answer;
+  req.user.reelQuizDone = req.user.reelQuizDone || [];
+  let xpAwarded = 0;
+  if (correct && !req.user.reelQuizDone.includes(reelObj.id)) {
+    req.user.reelQuizDone.push(reelObj.id);
+    xpAwarded = 15;
+    req.user.xp = (req.user.xp || 0) + xpAwarded;
+  }
+  // Attempting a reel quiz completes today's reel mission task.
+  markMission(req.user, "reel");
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.json({ correct, explanation: reelObj.quiz.explanation, xpAwarded });
+}));
+
+// ---- Phase 3: Live sessions ---------------------------------------------------------
+app.get("/api/live", optionalAuth, (req, res) => {
+  const rank = { live: 0, upcoming: 1, ended: 2 };
+  const sessions = [...db.liveSessions]
+    .sort((a, b) => {
+      const byStatus = (rank[a.status] ?? 3) - (rank[b.status] ?? 3);
+      if (byStatus !== 0) return byStatus;
+      return a.status === "ended"
+        ? b.startsAt.localeCompare(a.startsAt)
+        : a.startsAt.localeCompare(b.startsAt);
+    })
+    .map((s) => publicLiveSession(s, req.user));
+  res.json({ sessions });
+});
+
+app.post("/api/live", requireAuth, wrap(async (req, res) => {
+  const title = clean(req.body?.title, 140);
+  const topic = clean(req.body?.topic, 80);
+  const description = clean(req.body?.description, 1000);
+  const startNow = req.body?.startNow === true;
+  if (!title) return res.status(400).json({ error: "Title is required" });
+  let startsAt;
+  if (startNow) {
+    startsAt = new Date().toISOString();
+  } else if (req.body?.startsAt) {
+    const parsed = new Date(req.body.startsAt);
+    if (Number.isNaN(parsed.getTime())) {
+      return res.status(400).json({ error: "startsAt must be a valid date" });
+    }
+    if (parsed.getTime() <= Date.now()) {
+      return res.status(400).json({ error: "startsAt must be in the future, or use startNow" });
+    }
+    startsAt = parsed.toISOString();
+  } else {
+    startsAt = new Date(Date.now() + 3600e3).toISOString();
+  }
+  const suffix = randomUUID().replace(/-/g, "").slice(0, 6);
+  const room = `kovimera-${slugify(title)}-${suffix}`;
+  const session = {
+    id: `live_${randomUUID()}`, title, topic, description,
+    hostId: req.user.id, startsAt,
+    status: startNow ? "live" : "upcoming",
+    participantIds: [req.user.id],
+    jitsiRoom: room, jitsiUrl: `https://meet.jit.si/${room}`,
+    createdAt: new Date().toISOString(), endedAt: null,
+  };
+  db.liveSessions.unshift(session);
+  await persist("liveSessions", session);
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.status(201).json({ session: publicLiveSession(session, req.user) });
+}));
+
+app.get("/api/live/:id", optionalAuth, (req, res) => {
+  const session = byId(db.liveSessions, req.params.id);
+  if (!session) return res.status(404).json({ error: "Live session not found" });
+  res.json({ session: publicLiveSession(session, req.user) });
+});
+
+app.post("/api/live/:id/join", requireAuth, wrap(async (req, res) => {
+  const session = byId(db.liveSessions, req.params.id);
+  if (!session) return res.status(404).json({ error: "Live session not found" });
+  if (session.status === "ended") {
+    return res.status(409).json({ error: "This session has ended" });
+  }
+  session.participantIds = session.participantIds || [];
+  if (!session.participantIds.includes(req.user.id)) {
+    session.participantIds.push(req.user.id);
+    await persist("liveSessions", session);
+    await notify(session.hostId, req.user, "live",
+      `${req.user.name} joined your live session "${session.title}"`);
+  }
+  res.json({ session: publicLiveSession(session, req.user) });
+}));
+
+app.post("/api/live/:id/start", requireAuth, wrap(async (req, res) => {
+  const session = byId(db.liveSessions, req.params.id);
+  if (!session) return res.status(404).json({ error: "Live session not found" });
+  if (session.hostId !== req.user.id) {
+    return res.status(403).json({ error: "Only the host can start this session" });
+  }
+  if (session.status === "ended") {
+    return res.status(409).json({ error: "This session has ended" });
+  }
+  if (session.status !== "live") {
+    session.status = "live";
+    session.startsAt = new Date().toISOString();
+    await persist("liveSessions", session);
+    for (const participantId of session.participantIds || []) {
+      await notify(participantId, req.user, "live",
+        `"${session.title}" is live now — join in!`);
+    }
+  }
+  res.json({ session: publicLiveSession(session, req.user) });
+}));
+
+app.post("/api/live/:id/end", requireAuth, wrap(async (req, res) => {
+  const session = byId(db.liveSessions, req.params.id);
+  if (!session) return res.status(404).json({ error: "Live session not found" });
+  if (session.hostId !== req.user.id) {
+    return res.status(403).json({ error: "Only the host can end this session" });
+  }
+  if (session.status !== "ended") {
+    session.status = "ended";
+    session.endedAt = new Date().toISOString();
+    await persist("liveSessions", session);
+  }
+  res.json({ session: publicLiveSession(session, req.user) });
+}));
+
+app.get("/api/live/:id/messages", requireAuth, (req, res) => {
+  const session = byId(db.liveSessions, req.params.id);
+  if (!session) return res.status(404).json({ error: "Live session not found" });
+  const messages = db.liveMessages
+    .filter((m) => m.sessionId === session.id)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((m) => publicLiveMessage(m, req.user));
+  res.json({ messages });
+});
+
+app.post("/api/live/:id/messages", requireAuth, wrap(async (req, res) => {
+  const session = byId(db.liveSessions, req.params.id);
+  if (!session) return res.status(404).json({ error: "Live session not found" });
+  if (session.status === "ended") {
+    return res.status(409).json({ error: "This session has ended" });
+  }
+  const body = clean(req.body?.body, 1000);
+  if (!body) return res.status(400).json({ error: "Message body is required" });
+  // Posting in the session chat auto-joins the session.
+  session.participantIds = session.participantIds || [];
+  if (!session.participantIds.includes(req.user.id)) {
+    session.participantIds.push(req.user.id);
+    await persist("liveSessions", session);
+  }
+  const messageObj = {
+    id: `lm_${randomUUID()}`, sessionId: session.id,
+    authorId: req.user.id, body, createdAt: new Date().toISOString(),
+  };
+  db.liveMessages.push(messageObj);
+  await persist("liveMessages", messageObj);
+  res.status(201).json({ message: publicLiveMessage(messageObj, req.user) });
+}));
+
+// ---- Phase 3: AI mentor (hint mode) ---------------------------------------------------
+app.post("/api/mentor/chat", requireAuth, wrap(async (req, res) => {
+  const message = clean(req.body?.message, 1000);
+  if (!message) return res.status(400).json({ error: "Message is required" });
+  const requestedSlug = clean(req.body?.conceptSlug, 80) || null;
+  if (requestedSlug && !CONCEPT_BY_SLUG.has(requestedSlug)) {
+    return res.status(400).json({ error: "Concept not found" });
+  }
+  let chat = null;
+  if (req.body?.chatId) {
+    chat = db.mentorChats.find(
+      (c) => c.id === req.body.chatId && c.userId === req.user.id);
+    if (!chat) return res.status(404).json({ error: "Mentor chat not found" });
+  }
+  const now = new Date().toISOString();
+  if (!chat) {
+    chat = {
+      id: `mc_${randomUUID()}`, userId: req.user.id,
+      title: message.slice(0, 80),
+      conceptSlug: requestedSlug, hintLevel: 0, messages: [],
+      createdAt: now, updatedAt: now,
+    };
+    db.mentorChats.unshift(chat);
+  }
+  if (requestedSlug) chat.conceptSlug = requestedSlug;
+  const conceptObj = chat.conceptSlug
+    ? CONCEPT_BY_SLUG.get(chat.conceptSlug)
+    : matchConceptForMessage(message);
+  if (conceptObj && !chat.conceptSlug) chat.conceptSlug = conceptObj.slug;
+
+  // Stage = hints already given in this chat (0, 1, 2+).
+  const stage = Math.min(2, chat.hintLevel || 0);
+  let reply = null;
+  let mode = "guided";
+  if (GEMINI_API_KEY) {
+    reply = await geminiMentorReply({ conceptObj, stage, chat, message });
+    if (reply) mode = "gemini";
+  }
+  if (!reply) reply = guidedMentorReply(conceptObj, stage, message);
+
+  chat.messages = chat.messages || [];
+  chat.messages.push({ role: "user", text: message, createdAt: now });
+  chat.messages.push({ role: "mentor", text: reply, createdAt: new Date().toISOString() });
+  chat.hintLevel = Math.min(3, (chat.hintLevel || 0) + 1);
+  chat.updatedAt = new Date().toISOString();
+  await persist("mentorChats", chat);
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.json({
+    chatId: chat.id, reply,
+    hintLevel: chat.hintLevel,
+    canShowAnswer: chat.hintLevel >= 2,
+    mode,
+  });
+}));
+
+app.get("/api/mentor/chats", requireAuth, (req, res) => {
+  const chats = db.mentorChats
+    .filter((c) => c.userId === req.user.id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .map(publicMentorChatSummary);
+  res.json({ chats });
+});
+
+app.get("/api/mentor/chats/:id", requireAuth, (req, res) => {
+  const chat = db.mentorChats.find(
+    (c) => c.id === req.params.id && c.userId === req.user.id);
+  if (!chat) return res.status(404).json({ error: "Mentor chat not found" });
+  res.json({ chat: publicMentorChat(chat) });
+});
+
+app.post("/api/mentor/chats/:id/reveal", requireAuth, wrap(async (req, res) => {
+  const chat = db.mentorChats.find(
+    (c) => c.id === req.params.id && c.userId === req.user.id);
+  if (!chat) return res.status(404).json({ error: "Mentor chat not found" });
+  if ((chat.hintLevel || 0) < 2) {
+    return res.status(403).json({
+      error: "Try at least two hints first — the struggle is where learning happens",
+    });
+  }
+  const conceptObj = chat.conceptSlug ? CONCEPT_BY_SLUG.get(chat.conceptSlug) : null;
+  res.json({ answer: mentorRevealAnswer(conceptObj, chat) });
+}));
+
+// ---- Phase 3: Interview practice --------------------------------------------------------
+app.get("/api/interview/meta", requireAuth, (_req, res) => {
+  res.json({
+    topics: INTERVIEW_TOPICS,
+    levels: [1, 2, 3, 4],
+    totalQuestions: INTERVIEW_QUESTIONS.length,
+  });
+});
+
+app.post("/api/interview/sessions", requireAuth, wrap(async (req, res) => {
+  const topic = clean(req.body?.topic, 60) || null;
+  if (topic && !INTERVIEW_TOPICS.includes(topic)) {
+    return res.status(400).json({ error: "Unknown interview topic" });
+  }
+  let level = null;
+  if (req.body?.level !== undefined && req.body.level !== null && req.body.level !== "") {
+    level = Number(req.body.level);
+    if (!Number.isInteger(level) || level < 1 || level > 4) {
+      return res.status(400).json({ error: "level must be between 1 and 4" });
+    }
+  }
+  let count = 5;
+  if (req.body?.count !== undefined && req.body.count !== null) {
+    count = Number(req.body.count);
+    if (!Number.isInteger(count) || count < 1 || count > 20) {
+      return res.status(400).json({ error: "count must be between 1 and 20" });
+    }
+  }
+  const pool = INTERVIEW_QUESTIONS.filter((q) =>
+    (!topic || q.topic === topic) && (!level || q.level === level));
+  if (!pool.length) {
+    return res.status(400).json({ error: "No interview questions match that topic and level" });
+  }
+  const session = {
+    id: `is_${randomUUID()}`, userId: req.user.id,
+    topic: topic || "Mixed", level,
+    status: "in-progress",
+    questionIds: shuffle(pool).slice(0, Math.min(count, pool.length)).map((q) => q.id),
+    answers: [], score: null,
+    createdAt: new Date().toISOString(), completedAt: null,
+  };
+  db.interviewSessions.unshift(session);
+  await persist("interviewSessions", session);
+  res.status(201).json({ session: interviewSessionPayload(session) });
+}));
+
+app.get("/api/interview/sessions/:id", requireAuth, (req, res) => {
+  const session = db.interviewSessions.find(
+    (s) => s.id === req.params.id && s.userId === req.user.id);
+  if (!session) return res.status(404).json({ error: "Interview session not found" });
+  res.json({ session: interviewSessionPayload(session, { withAnswers: true }) });
+});
+
+app.post("/api/interview/sessions/:id/answer", requireAuth, wrap(async (req, res) => {
+  const session = db.interviewSessions.find(
+    (s) => s.id === req.params.id && s.userId === req.user.id);
+  if (!session) return res.status(404).json({ error: "Interview session not found" });
+  const questionId = clean(req.body?.questionId, 60);
+  const question = INTERVIEW_BY_ID.get(questionId);
+  if (!question || !(session.questionIds || []).includes(questionId)) {
+    return res.status(404).json({ error: "Question not found in this session" });
+  }
+  const alreadyAnswered = (session.answers || []).some((a) => a.questionId === questionId);
+  if (!alreadyAnswered) {
+    const answer = clean(req.body?.answer, 3000);
+    const selfRating = Number(req.body?.selfRating);
+    if (!answer) return res.status(400).json({ error: "Answer is required" });
+    if (!Number.isInteger(selfRating) || selfRating < 1 || selfRating > 5) {
+      return res.status(400).json({ error: "selfRating must be between 1 and 5" });
+    }
+    session.answers = session.answers || [];
+    session.answers.push({
+      questionId, answer, selfRating, answeredAt: new Date().toISOString(),
+    });
+    if (session.answers.length >= session.questionIds.length) {
+      const avg = session.answers.reduce((sum, a) => sum + a.selfRating, 0) /
+        session.answers.length;
+      session.status = "completed";
+      session.score = Math.round((avg / 5) * 100);
+      session.completedAt = new Date().toISOString();
+    }
+    await persist("interviewSessions", session);
+    markMission(req.user, "interview");
+    recordActivity(req.user);
+    await persist("users", req.user);
+  }
+  res.json({
+    modelAnswer: question.modelAnswer,
+    keyPoints: question.keyPoints,
+    session: interviewSessionPayload(session, { withAnswers: true }),
+  });
+}));
+
+app.get("/api/interview/history", requireAuth, (req, res) => {
+  const mine = db.interviewSessions
+    .filter((s) => s.userId === req.user.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const allAnswers = mine.flatMap((s) => s.answers || []);
+  const avgRating = allAnswers.length
+    ? Math.round((allAnswers.reduce((sum, a) => sum + a.selfRating, 0) /
+        allAnswers.length) * 100) / 100
+    : 0;
+  res.json({
+    sessions: mine.map((s) => ({
+      id: s.id, topic: s.topic, level: s.level, status: s.status,
+      createdAt: s.createdAt, completedAt: s.completedAt || null,
+      score: s.score === undefined ? null : s.score,
+      answeredCount: (s.answers || []).length,
+      totalCount: (s.questionIds || []).length,
+    })),
+    weakTopics: weakTopicsFromAnswers(allAnswers),
+    totalAnswered: allAnswers.length,
+    avgRating,
+  });
+});
+
+// ---- Phase 3: Assessments & certificates --------------------------------------------------
+app.get("/api/assessments", requireAuth, (req, res) => {
+  const assessments = ASSESSMENT_LEVELS.map((level) => {
+    const skillName = skillNameForLevel(level);
+    const mine = db.assessments.filter(
+      (a) => a.userId === req.user.id && a.level === level && a.score !== null && a.score !== undefined);
+    return {
+      level,
+      title: LEVEL_TITLES[level],
+      skillName,
+      questionCount: 10,
+      durationMinutes: 15,
+      passMark: 70,
+      cooldownUntil: cooldownUntilFor(req.user, level),
+      bestScore: mine.length ? Math.max(...mine.map((a) => a.score)) : null,
+      verified: (req.user.verifiedSkills || []).some(
+        (s) => s.name === skillName && s.verified),
+    };
+  });
+  res.json({ assessments });
+});
+
+app.post("/api/assessments/:level/start", requireAuth, wrap(async (req, res) => {
+  const level = Number(req.params.level);
+  if (!Number.isInteger(level) || !ASSESSMENT_LEVELS.includes(level)) {
+    return res.status(400).json({ error: "level must be between 0 and 5" });
+  }
+  const cooldownUntil = cooldownUntilFor(req.user, level);
+  if (cooldownUntil) {
+    return res.status(429).json({
+      error: "You are in a cooldown after a failed attempt — revise, then try again",
+      cooldownUntil,
+    });
+  }
+  // Question pool: every quiz item from this level's Full-Stack Web concepts.
+  const pool = [];
+  for (const c of ORDERED_CONCEPTS.filter(
+    (x) => x.track === TRACK_WEB && x.level === level)) {
+    (c.lesson.quiz || []).forEach((item, index) => {
+      pool.push({
+        id: `${c.slug}:${index}`, question: item.q, options: item.options,
+        conceptSlug: c.slug, correctIndex: item.answer,
+      });
+    });
+  }
+  if (pool.length < 10) {
+    return res.status(400).json({ error: "Not enough questions for this level yet" });
+  }
+  const now = new Date();
+  const attempt = {
+    id: `as_${randomUUID()}`, userId: req.user.id, level,
+    skillName: skillNameForLevel(level),
+    status: "in-progress",
+    questions: shuffle(pool).slice(0, 10),
+    answers: null, score: null, correctCount: null, totalCount: 10,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 15 * 60e3).toISOString(),
+    submittedAt: null, cooldownUntil: null,
+    projectTitle: "", projectLiveUrl: "", projectGithubUrl: "", explain: "",
+  };
+  db.assessments.unshift(attempt);
+  await persist("assessments", attempt);
+  res.status(201).json({
+    attempt: {
+      id: attempt.id, level: attempt.level, skillName: attempt.skillName,
+      expiresAt: attempt.expiresAt,
+      // Correct answers stay server-side; only question + options go out.
+      questions: attempt.questions.map(({ id, question, options, conceptSlug }) =>
+        ({ id, question, options, conceptSlug })),
+    },
+  });
+}));
+
+app.post("/api/assessments/attempts/:id/submit", requireAuth, wrap(async (req, res) => {
+  const attempt = db.assessments.find(
+    (a) => a.id === req.params.id && a.userId === req.user.id);
+  if (!attempt) return res.status(404).json({ error: "Assessment attempt not found" });
+  if (attempt.status !== "in-progress") {
+    return res.status(409).json({ error: "This attempt was already submitted" });
+  }
+  if (new Date(attempt.expiresAt).getTime() < Date.now()) {
+    attempt.status = "expired";
+    await persist("assessments", attempt);
+    return res.status(410).json({ error: "This attempt has expired — start a fresh one" });
+  }
+  const answers = req.body?.answers;
+  if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
+    return res.status(400).json({ error: "answers must be an object of questionId to choice index" });
+  }
+  const projectTitle = clean(req.body?.projectTitle, 140);
+  const projectLiveUrl = clean(req.body?.projectLiveUrl, 500);
+  const projectGithubUrl = clean(req.body?.projectGithubUrl, 500);
+  const explain = clean(req.body?.explain, 3000);
+  if (!projectTitle) return res.status(400).json({ error: "Project title is required" });
+  if (!isHttpUrl(projectLiveUrl)) {
+    return res.status(400).json({ error: "projectLiveUrl must be a valid http(s) URL" });
+  }
+  if (!isHttpUrl(projectGithubUrl)) {
+    return res.status(400).json({ error: "projectGithubUrl must be a valid http(s) URL" });
+  }
+  if (explain.length < 80) {
+    return res.status(400).json({ error: "Explain your project in at least 80 characters" });
+  }
+
+  const totalCount = attempt.questions.length;
+  const correctCount = attempt.questions.filter(
+    (q) => Number(answers[q.id]) === q.correctIndex).length;
+  const score = Math.round((correctCount / totalCount) * 100);
+  const passed = score >= 70;
+  const now = new Date();
+  attempt.answers = answers;
+  attempt.score = score;
+  attempt.correctCount = correctCount;
+  attempt.totalCount = totalCount;
+  attempt.submittedAt = now.toISOString();
+  attempt.projectTitle = projectTitle;
+  attempt.projectLiveUrl = projectLiveUrl;
+  attempt.projectGithubUrl = projectGithubUrl;
+  attempt.explain = explain;
+
+  req.user.assessmentCooldowns = req.user.assessmentCooldowns || {};
+  let certificate = null;
+  let cooldownUntil = null;
+  let xpAwarded = 0;
+  if (passed) {
+    attempt.status = "passed";
+    delete req.user.assessmentCooldowns[attempt.level];
+    const certObj = {
+      id: `cert_${randomUUID()}`, code: newCertificateCode(),
+      userId: req.user.id, skillName: attempt.skillName,
+      score, level: attempt.level, issuedAt: now.toISOString(),
+      projectTitle, projectLiveUrl, projectGithubUrl,
+    };
+    db.certificates.unshift(certObj);
+    await persist("certificates", certObj);
+    certificate = { code: certObj.code, verifyUrl: `/verify/${certObj.code}` };
+
+    req.user.verifiedSkills = req.user.verifiedSkills || [];
+    const existingIdx = req.user.verifiedSkills.findIndex(
+      (s) => s.name === attempt.skillName);
+    const alreadyVerified = existingIdx >= 0 &&
+      Boolean(req.user.verifiedSkills[existingIdx].verified);
+    const skillRecord = {
+      name: attempt.skillName, score, conceptSlug: null, verified: true,
+      verifiedAt: now.toISOString(), certificateCode: certObj.code,
+    };
+    if (existingIdx >= 0) req.user.verifiedSkills[existingIdx] = skillRecord;
+    else req.user.verifiedSkills.push(skillRecord);
+
+    req.user.projects = req.user.projects || [];
+    req.user.projects.unshift({
+      title: projectTitle, desc: explain.slice(0, 500),
+      tags: [attempt.skillName], link: projectLiveUrl,
+      githubUrl: projectGithubUrl,
+    });
+    // XP is awarded the first time a level skill is verified, so retakes
+    // cannot be farmed; the certificate is issued on every pass.
+    if (!alreadyVerified) {
+      xpAwarded = 100;
+      req.user.xp = (req.user.xp || 0) + xpAwarded;
+    }
+    await notify(req.user.id, null, "certificate",
+      `You verified ${attempt.skillName} with ${score}% — certificate ${certObj.code} is ready to share 🎉`);
+  } else {
+    attempt.status = "failed";
+    cooldownUntil = new Date(now.getTime() + 24 * 3600e3).toISOString();
+    attempt.cooldownUntil = cooldownUntil;
+    req.user.assessmentCooldowns[attempt.level] = cooldownUntil;
+  }
+  await persist("assessments", attempt);
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.json({
+    passed, score, correctCount, totalCount,
+    certificate, skillName: attempt.skillName, cooldownUntil, xpAwarded,
+  });
+}));
+
+app.get("/api/verify/:code", optionalAuth, (req, res) => {
+  const cert = db.certificates.find(
+    (c) => c.code.toUpperCase() === String(req.params.code || "").toUpperCase());
+  if (!cert) return res.status(404).json({ error: "Certificate not found" });
+  const learner = byId(db.users, cert.userId);
+  res.json({
+    certificate: {
+      code: cert.code, skillName: cert.skillName, score: cert.score,
+      level: cert.level, issuedAt: cert.issuedAt,
+      learner: learner
+        ? {
+            name: learner.name, username: learner.username,
+            avatarColor: learner.avatarColor || "#0ea5a4",
+            headline: learner.headline || "",
+            targetRole: learner.targetRole || "",
+          }
+        : {
+            name: "Former learner", username: "", avatarColor: "#64748b",
+            headline: "", targetRole: "",
+          },
+      projectTitle: cert.projectTitle || "",
+      projectLiveUrl: cert.projectLiveUrl || "",
+      projectGithubUrl: cert.projectGithubUrl || "",
+    },
+    valid: true,
+  });
+});
+
+app.get("/api/certificates/me", requireAuth, (req, res) => {
+  const certificates = db.certificates
+    .filter((c) => c.userId === req.user.id)
+    .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))
+    .map(publicCertificate);
+  res.json({ certificates });
+});
+
+// ---- Phase 3: Talent directory -------------------------------------------------------------
+app.get("/api/talent", optionalAuth, (req, res) => {
+  const q = clean(req.query.q, 100).toLowerCase();
+  const skill = clean(req.query.skill, 100).toLowerCase();
+  const role = clean(req.query.role, 100).toLowerCase();
+  const minLevel = Number(req.query.level);
+  const talent = db.users
+    .filter((u) => u.role !== "admin" && (u.verifiedSkills || []).length >= 1)
+    .filter((u) => !skill || (u.verifiedSkills || []).some(
+      (s) => s.name.toLowerCase().includes(skill)))
+    .filter((u) => !role ||
+      (u.targetRole || "").toLowerCase().includes(role) ||
+      (u.headline || "").toLowerCase().includes(role) ||
+      (u.role || "").toLowerCase().includes(role))
+    .filter((u) => !Number.isFinite(minLevel) || minLevel <= 0 ||
+      levelFromXp(u.xp) >= minLevel)
+    .filter((u) => !q ||
+      u.name.toLowerCase().includes(q) ||
+      u.username.toLowerCase().includes(q) ||
+      (u.headline || "").toLowerCase().includes(q) ||
+      (u.targetRole || "").toLowerCase().includes(q) ||
+      (u.verifiedSkills || []).some((s) => s.name.toLowerCase().includes(q)))
+    .sort((a, b) =>
+      (b.verifiedSkills || []).length - (a.verifiedSkills || []).length ||
+      (b.xp || 0) - (a.xp || 0))
+    .map((u) => ({
+      user: publicUser(u, req.user),
+      verifiedSkills: u.verifiedSkills || [],
+      projects: (u.projects || []).slice(0, 3),
+      projectCount: (u.projects || []).length,
+      endorsementCount: (u.endorsements || []).length,
+    }));
+  res.json({ talent });
+});
 
 // ---- Admin ----------------------------------------------------------------------
 app.delete("/api/admin/posts/:id", requireAuth, requireAdmin, wrap(async (req, res) => {

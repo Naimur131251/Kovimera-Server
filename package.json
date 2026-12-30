@@ -1,7 +1,7 @@
 {
   "name": "kovimera-server",
-  "version": "2.0.0",
-  "description": "Kovimera Phase 2 API server (single-file Express backend)",
+  "version": "3.0.0",
+  "description": "Kovimera Phase 3 API server (single-file Express backend)",
   "private": true,
   "type": "module",
   "main": "index.js",
