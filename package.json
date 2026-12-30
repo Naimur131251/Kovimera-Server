@@ -1,7 +1,7 @@
 {
   "name": "kovimera-server",
-  "version": "3.0.0",
-  "description": "Kovimera Phase 3 API server (single-file Express backend)",
+  "version": "4.0.0",
+  "description": "Kovimera Phase 4 API server (single-file Express backend)",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -18,6 +18,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
-    "mongodb": "^6.12.0"
+    "mongodb": "^6.12.0",
+    "web-push": "^4.0.0"
   }
 }

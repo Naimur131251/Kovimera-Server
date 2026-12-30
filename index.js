@@ -1,5 +1,5 @@
 // ============================================================================
-// Kovimera — Phase 3 server
+// Kovimera — Phase 4 server (PWA push + leaderboard; Phase 1-3 preserved)
 // ALL backend code lives in this ONE JavaScript file (Express, ESM).
 // Sections: 1 Config · 2 Curriculum + comparisons + interview bank ·
 //           3 Seed data · 4 Data layer (demo in-memory / MongoDB) ·
@@ -58,6 +58,14 @@ const MODE = MONGODB_URI ? "mongo" : "demo";
 // (rule-based hint) mode; the key is only ever sent to Google's API.
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || "").trim() || "gemini-2.5-flash";
+// Optional Web Push (Phase 4 PWA). Without VAPID keys push is silently off —
+// the app works exactly as before. Generate keys once (see GUIDE):
+//   npx web-push generate-vapid-keys
+// then set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT on the host.
+const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || "").trim();
+const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || "").trim();
+const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || "").trim() || "mailto:admin@kovimera.app";
+const PUSH_ENABLED = Boolean(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
 
 // ----------------------------------------------------------------------------
 // 2. CURRICULUM — Full-Stack Web Levels 0–5 (6 concepts per level) plus
@@ -1881,6 +1889,10 @@ function seedData() {
     u.reelQuizDone = [];
     u.assessmentCooldowns = {};
     u.activity = u.role === "admin" ? {} : seededActivity(u.username, u.username === "maya" ? 0.72 : 0.5);
+    // Phase 4: weekly XP log derived from seeded activity so the demo
+    // leaderboard looks real (activity count x ~15 XP per action).
+    u.xpLog = Object.fromEntries(Object.entries(u.activity).map(([d, c]) => [d, c * 15]));
+    u.pushSubscriptions = [];
   }
   // Challenge participants (Maya has not joined yet, so she can try joining).
   for (const name of ["sofia", "kenji", "aisha", "priya", "nora", "david"]) {
@@ -2193,6 +2205,14 @@ async function initData() {
       fill("challengeJoined", seeded ? seeded.challengeJoined : false);
       fill("reelQuizDone", []);
       fill("assessmentCooldowns", {});
+      // Phase 4 backfill (additive only): weekly XP log estimated from the
+      // existing activity graph; push subscriptions start empty.
+      if (!u.xpLog) {
+        u.xpLog = Object.fromEntries(
+          Object.entries(u.activity || {}).map(([d, c]) => [d, (Number(c) || 0) * 15]));
+        changed = true;
+      }
+      fill("pushSubscriptions", []);
       if (upgraded && seeded) {
         for (const seededSkill of seeded.verifiedSkills || []) {
           const mine = (u.verifiedSkills || []).find((s) => s.name === seededSkill.name);
@@ -2473,6 +2493,15 @@ function recordActivity(user, amount = 1) {
   const key = dateKey();
   user.activity[key] = (user.activity[key] || 0) + amount;
 }
+// Phase 4: every XP award goes through here so the weekly leaderboard has
+// a per-day log. Backward compatible: old users simply start logging now.
+function awardXp(user, amount) {
+  if (!user || !amount) return;
+  user.xp = (user.xp || 0) + amount;
+  user.xpLog = user.xpLog || {};
+  const key = dateKey();
+  user.xpLog[key] = (user.xpLog[key] || 0) + amount;
+}
 function activityArray(user, days = 84) {
   const stored = (user && user.activity) || {};
   const out = [];
@@ -2507,7 +2536,7 @@ function markMission(user, taskId) {
   if (!user.missions[date]) user.missions[date] = { done: {} };
   if (user.missions[date].done[taskId]) return false;
   user.missions[date].done[taskId] = true;
-  user.xp = (user.xp || 0) + task.xp;
+  awardXp(user, task.xp);
   return true;
 }
 
@@ -2924,7 +2953,7 @@ const isHttpUrl = (v) => {
 // 6. ROUTES
 // ----------------------------------------------------------------------------
 const healthHandler = (_req, res) => {
-  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 3 });
+  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 4, push: PUSH_ENABLED });
 };
 app.get("/health", healthHandler); // host health checks (Render healthCheckPath)
 app.get("/api/health", healthHandler);
@@ -2954,7 +2983,7 @@ app.post("/api/auth/register", authRateLimit, wrap(async (req, res) => {
     following: [], savedPostIds: [], progress: {}, verifiedSkills: [], projects: [],
     track, endorsements: [], revisions: [], missions: {},
     activity: { [dateKey()]: 1 }, challengeJoined: false,
-    reelQuizDone: [], assessmentCooldowns: {},
+    reelQuizDone: [], assessmentCooldowns: {}, xpLog: {}, pushSubscriptions: [],
   };
   db.users.push(user);
   await persist("users", user);
@@ -3228,7 +3257,7 @@ app.post("/api/concepts/:slug/complete", requireAuth, wrap(async (req, res) => {
   const alreadyDone = req.user.progress[found.slug] !== undefined;
   req.user.progress[found.slug] = Math.max(req.user.progress[found.slug] || 0, Math.round(score));
   if (!alreadyDone) {
-    req.user.xp = (req.user.xp || 0) + found.xp;
+    awardXp(req.user, found.xp);
     req.user.streak = (req.user.streak || 0) + 1;
     recordActivity(req.user);
   }
@@ -3571,7 +3600,7 @@ app.post("/api/revision/:slug/answer", requireAuth, wrap(async (req, res) => {
     db.mistakes.unshift(mistakeObj);
     await persist("mistakes", mistakeObj);
   }
-  req.user.xp = (req.user.xp || 0) + xpAwarded;
+  awardXp(req.user, xpAwarded);
   markMission(req.user, "revision");
   recordActivity(req.user);
   await persist("users", req.user);
@@ -3910,7 +3939,7 @@ app.post("/api/reels/:id/quiz", requireAuth, wrap(async (req, res) => {
   if (correct && !req.user.reelQuizDone.includes(reelObj.id)) {
     req.user.reelQuizDone.push(reelObj.id);
     xpAwarded = 15;
-    req.user.xp = (req.user.xp || 0) + xpAwarded;
+    awardXp(req.user, xpAwarded);
   }
   // Attempting a reel quiz completes today's reel mission task.
   markMission(req.user, "reel");
@@ -4421,7 +4450,7 @@ app.post("/api/assessments/attempts/:id/submit", requireAuth, wrap(async (req, r
     // cannot be farmed; the certificate is issued on every pass.
     if (!alreadyVerified) {
       xpAwarded = 100;
-      req.user.xp = (req.user.xp || 0) + xpAwarded;
+      awardXp(req.user, xpAwarded);
     }
     await notify(req.user.id, null, "certificate",
       `You verified ${attempt.skillName} with ${score}% — certificate ${certObj.code} is ready to share 🎉`);
@@ -4510,6 +4539,129 @@ app.get("/api/talent", optionalAuth, (req, res) => {
     }));
   res.json({ talent });
 });
+
+
+// ---- Phase 4: Leaderboard ---------------------------------------------------
+// Weekly = XP earned in the last 7 days (from xpLog); all-time = total XP.
+// Only public profile fields are exposed (never emails). Admin excluded.
+app.get("/api/leaderboard", optionalAuth, (req, res) => {
+  const period = req.query.period === "all" ? "all" : "week";
+  const days = [];
+  for (let d = 6; d >= 0; d -= 1) days.push(dateKey(new Date(Date.now() - d * 86400e3)));
+  const weekXpOf = (u) => days.reduce((sum, d) => sum + ((u.xpLog || {})[d] || 0), 0);
+  const ranked = db.users
+    .filter((u) => u.role !== "admin")
+    .map((u) => ({
+      user: u, weekXp: weekXpOf(u),
+      score: period === "all" ? (u.xp || 0) : weekXpOf(u),
+    }))
+    .sort((a, b) => b.score - a.score || (b.user.streak || 0) - (a.user.streak || 0) || (b.user.xp || 0) - (a.user.xp || 0));
+  const entry = (r, i) => ({
+    rank: i + 1,
+    username: r.user.username, name: r.user.name,
+    avatarColor: r.user.avatarColor || "#0ea5a4",
+    verified: Boolean(r.user.verified), role: r.user.role || "learner",
+    level: levelFromXp(r.user.xp), streak: r.user.streak || 0,
+    xp: r.user.xp || 0, weekXp: r.weekXp, score: r.score,
+    isMe: Boolean(req.user && req.user.id === r.user.id),
+  });
+  const entries = ranked.slice(0, 50).map(entry);
+  let me = null;
+  if (req.user) {
+    const idx = ranked.findIndex((r) => r.user.id === req.user.id);
+    if (idx >= 0) me = entry(ranked[idx], idx);
+  }
+  res.json({ period, weekStart: days[0], weekEnd: days[6], entries, me, total: ranked.length });
+});
+
+// ---- Phase 4: Web Push (optional, free, off without VAPID keys) -------------
+let webPushLib = null;
+async function getWebPush() {
+  if (!PUSH_ENABLED) return null;
+  if (!webPushLib) {
+    const mod = await import("web-push");
+    webPushLib = mod.default || mod;
+    webPushLib.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  }
+  return webPushLib;
+}
+async function sendPushToUser(user, payload) {
+  const lib = await getWebPush();
+  if (!lib || !user) return { sent: 0, enabled: PUSH_ENABLED };
+  const subs = user.pushSubscriptions || [];
+  let sent = 0;
+  const alive = [];
+  for (const sub of subs) {
+    try {
+      await lib.sendNotification(sub, JSON.stringify(payload));
+      sent += 1; alive.push(sub);
+    } catch (err) {
+      if (err && (err.statusCode === 404 || err.statusCode === 410)) continue; // gone
+      alive.push(sub);
+    }
+  }
+  if (alive.length !== subs.length) {
+    user.pushSubscriptions = alive;
+    await persist("users", user);
+  }
+  return { sent, enabled: true };
+}
+app.get("/api/push/config", (_req, res) => {
+  res.json({ enabled: PUSH_ENABLED, publicKey: PUSH_ENABLED ? VAPID_PUBLIC_KEY : "" });
+});
+app.post("/api/push/subscribe", requireAuth, wrap(async (req, res) => {
+  const sub = req.body?.subscription;
+  if (!sub || typeof sub.endpoint !== "string" || !sub.keys?.p256dh || !sub.keys?.auth) {
+    return res.status(400).json({ error: "A valid push subscription is required" });
+  }
+  req.user.pushSubscriptions = req.user.pushSubscriptions || [];
+  if (!req.user.pushSubscriptions.some((x) => x.endpoint === sub.endpoint)) {
+    req.user.pushSubscriptions.push({ endpoint: sub.endpoint, keys: sub.keys });
+    await persist("users", req.user);
+  }
+  res.json({ ok: true, enabled: PUSH_ENABLED, subscriptions: req.user.pushSubscriptions.length });
+}));
+app.post("/api/push/unsubscribe", requireAuth, wrap(async (req, res) => {
+  const endpoint = clean(req.body?.endpoint, 1000);
+  req.user.pushSubscriptions = (req.user.pushSubscriptions || [])
+    .filter((x) => x.endpoint !== endpoint);
+  await persist("users", req.user);
+  res.json({ ok: true, subscriptions: req.user.pushSubscriptions.length });
+}));
+app.post("/api/push/test", requireAuth, wrap(async (req, res) => {
+  if (!PUSH_ENABLED) {
+    return res.json({ ok: false, enabled: false, sent: 0,
+      message: "Push is not configured on the server yet (VAPID keys missing)." });
+  }
+  const due = (req.user.revisions || []).filter((r) => new Date(r.dueAt) <= new Date()).length;
+  const result = await sendPushToUser(req.user, {
+    title: "Kovimera reminder",
+    body: due > 0
+      ? `You have ${due} revision${due === 1 ? "" : "s"} due. A few minutes keeps your streak alive.`
+      : "Your streak is waiting — complete one small lesson today.",
+    url: due > 0 ? "/revision" : "/learn",
+  });
+  res.json({ ok: result.sent > 0, enabled: true, sent: result.sent });
+}));
+// Admin: send revision/streak reminders to every subscribed learner.
+// (Manual trigger for now — schedule it later with any free cron pinger.)
+app.post("/api/admin/push/reminders", requireAuth, requireAdmin, wrap(async (_req, res) => {
+  if (!PUSH_ENABLED) return res.json({ ok: false, enabled: false, sent: 0, users: 0 });
+  let sent = 0, users = 0;
+  for (const u of db.users) {
+    if (!(u.pushSubscriptions || []).length) continue;
+    const due = (u.revisions || []).filter((r) => new Date(r.dueAt) <= new Date()).length;
+    const r = await sendPushToUser(u, {
+      title: "Kovimera reminder",
+      body: due > 0
+        ? `You have ${due} revision${due === 1 ? "" : "s"} due today.`
+        : "Keep your streak alive — one small lesson today.",
+      url: due > 0 ? "/revision" : "/learn",
+    });
+    if (r.sent > 0) { sent += r.sent; users += 1; }
+  }
+  res.json({ ok: true, enabled: true, sent, users });
+}));
 
 // ---- Admin ----------------------------------------------------------------------
 app.delete("/api/admin/posts/:id", requireAuth, requireAdmin, wrap(async (req, res) => {

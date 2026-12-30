@@ -39,4 +39,7 @@ services:
       - key: DEMO_PASSWORD
         sync: false
       # Optional, add manually in the Render dashboard if wanted:
-      # DEMO_EMAIL (default demo@kovimera.app), GEMINI_API_KEY, GEMINI_MODEL.
+      # DEMO_EMAIL (default demo@kovimera.app), GEMINI_API_KEY, GEMINI_MODEL,
+      # and VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT for push
+      # reminders (generate: npx web-push generate-vapid-keys). Push stays
+      # off until all VAPID keys are set.
