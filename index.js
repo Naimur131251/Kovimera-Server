@@ -1,8 +1,12 @@
 // ============================================================================
-// Kovimera — Phase 1 server
+// Kovimera — Phase 2 server
 // ALL backend code lives in this ONE JavaScript file (Express, ESM).
-// Sections: 1 Config · 2 Curriculum seed · 3 Seed users/posts · 4 Data layer
-//           (demo in-memory / MongoDB) · 5 Helpers & auth · 6 Routes · 7 Boot
+// Sections: 1 Config · 2 Curriculum + comparisons seed · 3 Seed data ·
+//           4 Data layer (demo in-memory / MongoDB) · 5 Helpers & auth ·
+//           6 Routes (Phase 1 + Phase 2) · 7 Boot
+// Phase 2 adds: stories, groups, messages/study buddies, daily mission,
+// spaced revision, mistake notebook, comparisons, Level 4 + a second track
+// (Python & Data), mentors/endorsements, challenge, activity graph.
 // ============================================================================
 
 // ----------------------------------------------------------------------------
@@ -39,8 +43,10 @@ const MODE = MONGODB_URI ? "mongo" : "demo";
 const flow = (...steps) => steps.map(([label, sub]) => ({ label, sub }));
 const quiz = (...items) =>
   items.map(([q, options, answer, explain]) => ({ q, options, answer, explain }));
-const concept = (slug, title, summary, level, order, minutes, xp, topic, lesson) => ({
-  slug, title, summary, level, order, minutes, xp, topic, lesson,
+const TRACK_WEB = "Full-Stack Web";
+const TRACK_PYTHON = "Python & Data";
+const concept = (slug, title, summary, level, order, minutes, xp, topic, lesson, track = TRACK_WEB) => ({
+  slug, title, summary, level, order, minutes, xp, topic, lesson, track,
 });
 
 const LEVEL_TITLES = {
@@ -48,7 +54,14 @@ const LEVEL_TITLES = {
   1: "Build the Page — HTML, CSS, JavaScript",
   2: "Connect the App — APIs & React",
   3: "Own the Backend — Data, Auth, Deploy",
+  4: "Scale & Ship — Frameworks, Realtime, Payments, Security",
 };
+// Level titles are per track (Python & Data has its own Level 0).
+const TRACK_LEVEL_TITLES = {
+  [TRACK_WEB]: LEVEL_TITLES,
+  [TRACK_PYTHON]: { 0: "Python Foundations — Code & Data Basics" },
+};
+const TRACKS = [TRACK_WEB, TRACK_PYTHON];
 
 const CONCEPTS = [
   // ---- Level 0 -------------------------------------------------------------
@@ -693,10 +706,487 @@ const CONCEPTS = [
           "Regression tests turn one bug into permanent protection."],
       ),
     }),
+  // ---- Full-Stack Web, Level 4 ---------------------------------------------
+  concept("nextjs-app-router", "Next.js App Router & Server Components",
+    "Full-stack React in one framework — file routing, server rendering and data fetching without a separate API for every page.",
+    4, 25, 18, 80, "Next.js", {
+      what: "Next.js is a React framework that adds routing, server rendering and backend endpoints to React. With the App Router, folders under app/ become routes, page.tsx files become screens, and components render on the server by default (Server Components) — they can read databases directly and ship zero JavaScript to the browser. Adding 'use client' turns a component into a Client Component that can use state, effects and browser APIs.",
+      why: "Server Components make pages faster (less JS, data fetched where it lives) and SEO-friendly, while Client Components keep interactivity. Knowing which side of that boundary code runs on is the core Next.js skill employers test.",
+      how: "Fetch data in Server Components with async/await, pass plain data down to small Client Components for buttons and forms, use route handlers (app/api/.../route.ts) for webhooks and public APIs, and loading.tsx / error.tsx for instant feedback states. Keep secrets in server code and env vars only.",
+      when: "Marketing pages, dashboards, e-commerce — any React product that needs SEO, fast first paint, or a backend in the same repo.",
+      where: "Server Components run on your host (Node or edge); Client Components run in the browser after hydration.",
+      which: "Server by default; 'use client' only where you need interactivity, browser APIs or hooks like useState.",
+      whatIf: "Importing a database client into a Client Component leaks server code (and possibly secrets) into the browser bundle. The build usually errors — treat that error as a safety net, not an obstacle.",
+      flow: flow(
+        ["Request", "URL matches a folder route"],
+        ["Server Component", "Fetches data, renders HTML"],
+        ["Stream", "HTML arrives, loading states fill in"],
+        ["Hydration", "Client Components become interactive"],
+      ),
+      code: { lang: "tsx", code: "// app/posts/page.tsx — Server Component (default)\nexport default async function PostsPage() {\n  const posts = await db.posts.findMany();\n  return posts.map((p) => <PostCard key={p.id} post={p} />);\n}\n// app/posts/LikeButton.tsx — needs interactivity\n'use client';\nimport { useState } from 'react';" },
+      quiz: quiz(
+        ["Server Components can…",
+          ["Use useState", "Fetch from a database directly and ship no JS for themselves", "Access window/localStorage", "Only render on the client"], 1,
+          "They run on the server, so data access is direct and their code never reaches the browser."],
+        ["When do you add 'use client'?",
+          ["On every file", "Only where you need state, effects or browser APIs", "On page.tsx always", "Never"], 1,
+          "Push the client boundary as low as possible to keep bundles small."],
+        ["Where do API secrets belong in Next.js?",
+          ["In Client Components", "In NEXT_PUBLIC_ variables", "In server code and non-public env vars", "In the page title"], 2,
+          "Anything NEXT_PUBLIC_ or in client code is visible to every visitor."],
+      ),
+    }),
+  concept("sql-and-postgresql", "SQL & PostgreSQL Essentials",
+    "Tables, rows, joins and transactions — the relational model behind banking, booking and billing systems.",
+    4, 26, 16, 75, "Database", {
+      what: "SQL databases store data in tables with strict columns; rows reference each other with foreign keys. A JOIN combines tables at query time (orders + the customer who placed each). PostgreSQL is the most popular open-source SQL database, adding JSON columns, full-text search and rock-solid transactions — groups of writes that all succeed or all roll back.",
+      why: "Money, bookings and inventory need guarantees MongoDB-style flexibility does not give by default: no double-booked seats, no half-saved payments. SQL is also a career-long skill — every analytics tool speaks it.",
+      how: "Model entities as tables (users, posts, comments), give each row a primary key, link with foreign keys, and query with SELECT ... WHERE ... JOIN ... ORDER BY ... LIMIT. Use parameterized queries ($1, $2) always, indexes on foreign keys and filtered columns, and transactions around multi-step writes.",
+      when: "Anything relational or transactional: orders, payments, reservations, permissions, reporting.",
+      where: "Managed Postgres (Neon, Supabase, Railway free tiers) or self-hosted; your server connects with a connection string in env vars.",
+      which: "PostgreSQL when relations/transactions dominate; MongoDB when documents are self-contained and shapes evolve fast. Many products use both.",
+      whatIf: "Building SQL strings with user input ('... WHERE name = ' + input) opens SQL injection — attackers can read or drop tables. Parameterized queries make input data, never code.",
+      flow: flow(
+        ["Model", "Tables + foreign keys"],
+        ["Insert", "Rows with constraints"],
+        ["Join", "Combine related tables"],
+        ["Transaction", "All-or-nothing writes"],
+      ),
+      code: { lang: "sql", code: "SELECT p.title, u.name AS author\nFROM posts p\nJOIN users u ON u.id = p.author_id\nWHERE p.created_at > now() - interval '7 days'\nORDER BY p.created_at DESC\nLIMIT 20;" },
+      quiz: quiz(
+        ["A JOIN does what?",
+          ["Merges two databases", "Combines rows from related tables in one query", "Backs up a table", "Creates an index"], 1,
+          "Joins follow foreign keys to assemble related data at read time."],
+        ["A transaction guarantees…",
+          ["Faster queries", "All writes in the group succeed or none do", "Automatic backups", "No duplicate rows ever"], 1,
+          "Atomicity: a payment and its order record live or die together."],
+        ["Safe way to put user input into a query?",
+          ["String concatenation", "Parameterized queries ($1 placeholders)", "Escaping quotes by hand", "Trusting the form"], 1,
+          "Parameters are sent as data, so injection is impossible."],
+      ),
+    }),
+  concept("realtime-with-websockets", "Realtime with WebSockets",
+    "Live chat, notifications and presence — push updates the moment they happen instead of polling.",
+    4, 27, 15, 75, "Backend", {
+      what: "HTTP is request/response: the client asks, the server answers, the connection closes. WebSockets keep one connection open so either side can send messages any time — the foundation of live chat, typing indicators, live scores and collaborative editing. Socket.io is the common library: it adds rooms (channels), automatic reconnection and fallbacks on top of raw WebSockets.",
+      why: "Polling every few seconds wastes bandwidth and still feels laggy. Realtime is now expected in chat, dashboards and multiplayer features — and it changes how you design state and scaling.",
+      how: "The client connects with its auth token; the server verifies it, joins the socket to rooms (user:<id>, group:<slug>), and emits events when data changes. Persist messages in the database first, then broadcast — the socket is delivery, not storage. Handle disconnect/reconnect by re-fetching missed data over HTTP.",
+      when: "Chat, live notifications, presence ('3 people viewing'), live auctions, collaborative docs. Not for ordinary page loads.",
+      where: "A long-running Node server (Render/Railway/VPS). Serverless functions cannot hold connections open — that constraint drives architecture choices.",
+      which: "Socket.io for features and reliability; raw ws for minimal overhead; a hosted service (Pusher/Ably) when you cannot run a stateful server.",
+      whatIf: "Trusting the client to say who it is ('join room admin') lets anyone listen to anything. Authenticate the handshake and authorize every room join on the server.",
+      flow: flow(
+        ["Connect", "Handshake with auth token"],
+        ["Join rooms", "user / group channels"],
+        ["Emit event", "Server pushes updates"],
+        ["Reconnect", "Refetch anything missed"],
+      ),
+      code: { lang: "js", code: "// Server (Socket.io)\nio.use((socket, next) => verifyToken(socket, next));\nio.on('connection', (socket) => {\n  socket.join(`user:${socket.user.id}`);\n});\n// After saving a message:\nio.to(`user:${toId}`).emit('message:new', message);" },
+      quiz: quiz(
+        ["WebSockets differ from HTTP because…",
+          ["They are encrypted", "The connection stays open for two-way messages", "They need no server", "They only send JSON"], 1,
+          "Persistent, bidirectional — either side can speak first."],
+        ["A chat message should be…",
+          ["Only sent over the socket", "Saved to the database, then broadcast", "Stored in the browser only", "Emailed as backup"], 1,
+          "Sockets deliver; databases remember. Offline users catch up from storage."],
+        ["Room joins must be authorized because…",
+          ["Rooms are slow", "Otherwise anyone can listen to private channels", "Socket.io requires it", "It saves bandwidth"], 1,
+          "Never trust the client's claimed identity or room name."],
+      ),
+    }),
+  concept("payments-and-webhooks", "Payments & Webhooks",
+    "Take money safely — hosted checkout, signed webhooks, and never trusting the browser's word that someone paid.",
+    4, 28, 15, 80, "Backend", {
+      what: "Payment providers (Stripe, SSLCommerz) handle cards so you never touch card numbers. The flow: your server creates a checkout session, the user pays on the provider's hosted page, and the provider calls your server back — a webhook — to confirm the result. Webhooks are signed so you can verify the call really came from the provider.",
+      why: "Payments are where bugs become lost money or free products. The golden rule: the browser redirect back to your site proves nothing; only the verified webhook (or a server-side API check) proves payment.",
+      how: "Create the order in your DB as 'pending', start checkout with the order id in metadata, then in the webhook handler: verify the signature, check the amount and currency against your order, mark it paid exactly once (idempotency — providers retry webhooks), and only then grant access. Log every webhook for disputes.",
+      when: "Subscriptions, course sales, bookings, donations — any real money movement.",
+      where: "Checkout on the provider's domain; webhook endpoint on your public server (must be HTTPS and reachable).",
+      which: "Stripe where available for developer experience; SSLCommerz or local gateways for Bangladesh mobile banking (bKash/Nagad) — many products offer both.",
+      whatIf: "Marking orders paid on the success-page visit means anyone can open /success and get the product free. Webhook verification exists precisely to prevent that.",
+      flow: flow(
+        ["Create order", "Pending in your DB"],
+        ["Hosted checkout", "Provider collects payment"],
+        ["Webhook", "Signed confirmation to your server"],
+        ["Fulfil once", "Verify amount, grant access"],
+      ),
+      code: { lang: "js", code: "app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), (req, res) => {\n  const event = stripe.webhooks.constructEvent(\n    req.body, req.headers['stripe-signature'], WEBHOOK_SECRET);\n  if (event.type === 'checkout.session.completed') {\n    markOrderPaidOnce(event.data.object.metadata.orderId);\n  }\n  res.json({ received: true });\n});" },
+      quiz: quiz(
+        ["Proof of payment comes from…",
+          ["The browser landing on /success", "A signature-verified webhook or server API check", "The user saying so", "A screenshot"], 1,
+          "Redirects can be faked by visiting the URL; signed webhooks cannot."],
+        ["Idempotency in webhook handling means…",
+          ["Responding slowly", "Processing the same event twice has the same effect as once", "Ignoring errors", "Charging twice"], 1,
+          "Providers retry; your handler must not double-grant or double-charge."],
+        ["Why use hosted checkout?",
+          ["It looks nicer", "Card data never touches your server, reducing PCI burden", "It is free", "No webhook needed"], 1,
+          "The provider carries the compliance and security weight."],
+      ),
+    }),
+  concept("web-security-essentials", "Web Security Essentials",
+    "XSS, CSRF, injection, rate limits — the attacks every public app faces and the habits that stop them.",
+    4, 29, 16, 80, "Security", {
+      what: "The classic web attacks: XSS (injecting script into pages other users view), SQL/NoSQL injection (input treated as query code), CSRF (tricking a logged-in browser into acting), broken access control (changing an id in the URL to see someone else's data), and credential stuffing against login forms. Defences are boring and effective: escape output, parameterize queries, check ownership on every request, hash passwords, rate-limit auth, set secure headers, keep dependencies updated.",
+      why: "Public apps get scanned by bots within hours. One leaked database ends user trust — and for a portfolio project, demonstrating security habits is a hiring signal.",
+      how: "Treat all input as hostile: validate shape and length on the server, let frameworks escape HTML (React does by default — dangerouslySetInnerHTML is the exception to avoid), verify the logged-in user owns the resource before reading or changing it, add rate limits to login/OTP endpoints, and serve everything over HTTPS with helmet-style headers.",
+      when: "From the first public deploy; revisited whenever you add auth, uploads, payments or admin powers.",
+      where: "Mostly server-side checks plus framework defaults; the browser enforces CSP and cookie flags you set.",
+      which: "Framework defaults first (React escaping, parameterized queries), then explicit ownership checks — the step beginners skip most.",
+      whatIf: "Hiding admin buttons in the UI is not security: anyone can call the API directly. Every privileged action must re-check role and ownership on the server.",
+      flow: flow(
+        ["Validate input", "Shape, length, type"],
+        ["Escape output", "Framework defaults on"],
+        ["Check ownership", "Every request, server-side"],
+        ["Rate limit + headers", "Slow bots, harden browser"],
+      ),
+      code: { lang: "js", code: "// Ownership check — the habit that prevents most leaks\napp.delete('/api/posts/:id', requireAuth, async (req, res) => {\n  const post = await findPost(req.params.id);\n  if (!post) return res.status(404).json({ error: 'Not found' });\n  if (post.authorId !== req.user.id && req.user.role !== 'admin') {\n    return res.status(403).json({ error: 'Not your post' });\n  }\n  await deletePost(post.id);\n  res.json({ ok: true });\n});" },
+      quiz: quiz(
+        ["A user changes /api/orders/41 to /api/orders/42 and sees another customer's order. This is…",
+          ["XSS", "Broken access control (missing ownership check)", "CSRF", "A caching bug"], 1,
+          "IDs are guessable; authorization must be checked per request."],
+        ["React protects against XSS by default because it…",
+          ["Encrypts HTML", "Escapes values rendered into JSX", "Blocks scripts", "Uses HTTPS"], 1,
+          "Escaping turns <script> into harmless text — until you bypass it."],
+        ["Rate limiting login endpoints mainly stops…",
+          ["Slow networks", "Credential stuffing and password guessing", "SQL injection", "Large uploads"], 1,
+          "Thousands of guesses per minute become a handful."],
+      ),
+    }),
+  concept("ci-cd-and-monitoring", "CI/CD, Logs & Monitoring",
+    "Ship on every push with confidence — automated checks, preview deploys, and knowing when production breaks before users tell you.",
+    4, 30, 14, 75, "Tools", {
+      what: "CI (continuous integration) runs your tests and build automatically on every push; CD (continuous deployment) ships passing code to production without manual steps. Monitoring closes the loop: health endpoints, structured logs, error tracking (Sentry) and uptime checks tell you the moment something breaks — with the stack trace attached.",
+      why: "Manual deploys are where 'works on my machine' goes to die, and silent production errors cost users. Automation turns shipping from an event into a habit, which is how real teams move fast safely.",
+      how: "Add a GitHub Actions workflow: install, lint, type-check, test, build on every push and pull request. Connect your host to auto-deploy main, use preview URLs per PR, set env vars per environment, and add a /api/health endpoint plus an uptime pinger. Log errors with context (user id, route) but never passwords or tokens.",
+      when: "As soon as a project has users or collaborators — ideally from the first deploy.",
+      where: "GitHub Actions (free for public repos) for CI; your host's Git integration for CD; Sentry free tier for errors.",
+      which: "Start minimal: build + smoke test in CI beats a perfect pipeline you never finish. Add checks where bugs actually escaped.",
+      whatIf: "Deploying without a health check means a broken release looks 'deployed' while users see errors. Verify the live URL after every release — automatically if possible.",
+      flow: flow(
+        ["Push", "Code to GitHub"],
+        ["CI checks", "Lint, types, tests, build"],
+        ["Deploy", "Host ships passing code"],
+        ["Monitor", "Health, logs, alerts"],
+      ),
+      code: { lang: "yaml", code: "# .github/workflows/ci.yml\nname: CI\non: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with: { node-version: 20 }\n      - run: npm ci\n      - run: npm run build" },
+      quiz: quiz(
+        ["CI's main job is to…",
+          ["Deploy to production", "Automatically verify every change (tests/build) before merge", "Write code", "Monitor uptime"], 1,
+          "CI catches breakage early; CD ships what passed."],
+        ["A health endpoint helps because…",
+          ["It speeds the site", "Monitors can detect a broken deploy immediately", "It replaces tests", "Users love JSON"], 1,
+          "Uptime checks + health = you learn about outages first."],
+        ["Logs should never contain…",
+          ["Timestamps", "Route names", "Passwords or tokens", "Error messages"], 2,
+          "Logs get shared and stored; secrets in them become leaks."],
+      ),
+    }),
+
+  // ---- Python & Data, Level 0 ----------------------------------------------
+  concept("python-first-steps", "Python First Steps",
+    "Install Python, run your first script, and learn why this language powers data, AI and automation.",
+    0, 101, 12, 40, "Python", {
+      what: "Python is a readable, general-purpose language famous for data analysis, AI, automation and backend APIs. Code runs top to bottom; indentation (spaces) defines blocks instead of braces. print() shows output, variables hold values, and comments start with #. You run a script with python file.py, or experiment line by line in the REPL.",
+      why: "Python reads almost like English, so beginners reach real projects fast — and the same language scales to machine learning and production backends. It is the most common first language in universities and data teams.",
+      how: "Install Python from python.org, check with python --version, write hello.py in VS Code, and run it. Use the REPL for tiny experiments, scripts for anything you will run twice. f-strings (f\"Hello {name}\") build text with values inside.",
+      when: "Automation scripts, data cleaning, APIs (FastAPI/Django), AI experiments, and learning programming concepts without syntax noise.",
+      where: "On your PC, in notebooks (Jupyter/Colab), and on servers. Indentation must be consistent — 4 spaces is the convention.",
+      which: "Python for data/AI/automation; JavaScript when the product lives in the browser. Many developers use both.",
+      whatIf: "Mixing tabs and spaces causes IndentationError — the classic first Python bug. Set your editor to insert 4 spaces and the problem disappears.",
+      flow: flow(
+        ["Install", "python.org + VS Code"],
+        ["Write", "hello.py with print()"],
+        ["Run", "python hello.py"],
+        ["Experiment", "REPL for quick tests"],
+      ),
+      code: { lang: "python", code: "name = \"Maya\"\nlessons = 12\nprint(f\"Hello, {name}!\")\nprint(f\"You finished {lessons} lessons.\")" },
+      quiz: quiz(
+        ["What defines a block of code in Python?",
+          ["Curly braces {}", "Indentation", "Semicolons", "begin/end keywords"], 1,
+          "Consistent indentation is Python's structure — 4 spaces by convention."],
+        ["Which prints a value with a variable inside?",
+          ["print(\"Hello \" name)", "print(f\"Hello {name}\")", "echo name", "console.log(name)"], 1,
+          "f-strings embed expressions directly in text."],
+        ["The REPL is best for…",
+          ["Deploying apps", "Quick line-by-line experiments", "Storing data", "Designing UI"], 1,
+          "Instant feedback for tiny tests; scripts for repeatable work."],
+      ),
+    }, TRACK_PYTHON),
+  concept("python-variables-and-types", "Variables & Data Types in Python",
+    "Numbers, strings, booleans and None — the building blocks every Python program manipulates.",
+    0, 102, 13, 45, "Python", {
+      what: "Variables are names pointing at values; you create them by assignment (score = 90) with no type declaration. Core types: int (whole numbers), float (decimals), str (text), bool (True/False) and None (the absence of a value). type() tells you what you are holding; int(), float() and str() convert between types. Strings support indexing, slicing (name[0:3]) and methods like .upper(), .strip() and .split().",
+      why: "Every program is data in, transformation, data out. Knowing types prevents the classic crash of adding a number to text — and input() always returns a string, which surprises every beginner once.",
+      how: "Name variables clearly (total_price, not tp), convert input immediately (age = int(input(...))), and use f-strings for output. Remember strings are immutable: methods return new strings rather than changing the original.",
+      when: "Constantly — calculations, text processing, reading user input and files.",
+      where: "In every Python script; the same types appear in JSON data from APIs (with None becoming null).",
+      which: "int for counts, float for measurements (careful with money — use round or Decimal), str for text, bool for flags, None for 'nothing yet'.",
+      whatIf: "int(\"abc\") raises ValueError and crashes the script. Validate or wrap conversions in try/except when the text comes from users or files.",
+      flow: flow(
+        ["Assign", "name = value"],
+        ["Check type", "type(value)"],
+        ["Convert", "int() / float() / str()"],
+        ["Use", "Math, text, output"],
+      ),
+      code: { lang: "python", code: "price = 249.5\nquantity = int(input(\"How many? \"))\ntotal = price * quantity\nprint(f\"Total: {total:.2f}\")\nprint(type(quantity))  # <class 'int'>" },
+      quiz: quiz(
+        ["input() always returns…",
+          ["An int", "A string", "A float", "Whatever you typed, typed"], 1,
+          "Convert with int()/float() before doing math."],
+        ["Which is a valid boolean in Python?",
+          ["true", "TRUE", "True", "yes"], 2,
+          "Python capitalises True and False."],
+        ["name = \"kovimera\"; name.upper() returns…",
+          ["The same string, changed", "\"KOVIMERA\" as a new string", "An error", "None"], 1,
+          "Strings are immutable; methods return new values."],
+      ),
+    }, TRACK_PYTHON),
+  concept("python-conditions-and-loops", "Conditions & Loops in Python",
+    "if/elif/else decisions and for/while repetition — how programs choose and repeat.",
+    0, 103, 14, 50, "Python", {
+      what: "Conditions choose paths: if / elif / else with comparisons (==, !=, <, >=) and logic (and, or, not). Loops repeat work: for iterates over a sequence (a list, a string, range(10)); while repeats until a condition turns false. break exits a loop early; continue skips to the next round. Indentation decides what belongs to each block.",
+      why: "Decisions plus repetition are the whole engine of programming: grading scripts, data cleaning, games and automation are all 'for each item, if this, do that'.",
+      how: "Write the condition in plain words first, test boundary values (exactly 50? exactly 0?), and prefer for loops over while when you know the sequence. range(start, stop, step) generates number sequences; enumerate() gives index and value together.",
+      when: "Filtering data, validating input, processing lists of records, retrying until success.",
+      where: "Everywhere in Python; the same logic appears in spreadsheet formulas and SQL WHERE clauses.",
+      which: "for when iterating known items; while when waiting for a condition (user input, convergence). Avoid while True without a clear break.",
+      whatIf: "A while loop whose condition never changes runs forever — Ctrl+C is the escape. Always make sure something inside moves toward the exit condition.",
+      flow: flow(
+        ["Condition", "if / elif / else"],
+        ["For loop", "Each item in sequence"],
+        ["While loop", "Until condition fails"],
+        ["break / continue", "Exit or skip"],
+      ),
+      code: { lang: "python", code: "scores = [72, 45, 90, 58]\nfor score in scores:\n    if score >= 80:\n        print(score, \"excellent\")\n    elif score >= 50:\n        print(score, \"pass\")\n    else:\n        print(score, \"retry\")" },
+      quiz: quiz(
+        ["range(3) produces…",
+          ["1, 2, 3", "0, 1, 2", "0, 1, 2, 3", "3 only"], 1,
+          "range stops before the end value, starting at 0."],
+        ["break inside a loop…",
+          ["Skips one round", "Exits the loop immediately", "Restarts the loop", "Pauses the program"], 1,
+          "continue skips a round; break leaves entirely."],
+        ["An infinite while loop usually means…",
+          ["Python is broken", "The exit condition never becomes false", "Too much RAM", "A missing import"], 1,
+          "Something inside must change the condition."],
+      ),
+    }, TRACK_PYTHON),
+  concept("python-functions", "Functions in Python",
+    "def, parameters, return values and scope — package steps once, reuse them everywhere.",
+    0, 104, 13, 50, "Python", {
+      what: "A function packages steps under a name: def greet(name): ... with parameters as inputs and return sending a value back. Default parameters (def greet(name=\"learner\")) make arguments optional; keyword arguments make calls readable. Variables created inside a function are local — invisible outside — which keeps programs predictable. Docstrings (\"\"\"...\"\"\") document what a function does.",
+      why: "Functions are how code stays manageable: fix logic in one place, test pieces independently, and read programs as named steps instead of repeated lines. Libraries are just collections of other people's functions.",
+      how: "One job per function, descriptive verb names (calculate_total), return values instead of printing inside (so callers decide what to do), and keep functions short enough to see at once. print() is for humans; return is for programs.",
+      when: "Whenever steps repeat, logic needs a name, or a script grows past a screenful.",
+      where: "Defined once, called anywhere after; import brings functions from other files and libraries (from math import sqrt).",
+      which: "return for reusable logic; print only at the edges (CLI output, debugging).",
+      whatIf: "Forgetting return gives back None — then math on None crashes far from the cause. If a function's result matters, return it explicitly.",
+      flow: flow(
+        ["Define", "def name(params):"],
+        ["Call", "name(arguments)"],
+        ["Return", "Value back to caller"],
+        ["Reuse", "Import anywhere"],
+      ),
+      code: { lang: "python", code: "def total_price(price, quantity, discount=0):\n    \"\"\"Return the final price after a % discount.\"\"\"\n    subtotal = price * quantity\n    return subtotal * (1 - discount / 100)\n\nprint(total_price(250, 4))            # 1000.0\nprint(total_price(250, 4, discount=10))  # 900.0" },
+      quiz: quiz(
+        ["A function without return gives back…",
+          ["0", "An empty string", "None", "An error"], 2,
+          "Implicit None — a common source of confusing crashes."],
+        ["Default parameters let callers…",
+          ["Skip the function", "Omit that argument", "Change the function", "Call it faster"], 1,
+          "Defaults fill in when the argument is not provided."],
+        ["Local variables are…",
+          ["Shared everywhere", "Visible only inside their function", "Saved to disk", "Always strings"], 1,
+          "Scope keeps functions independent and predictable."],
+      ),
+    }, TRACK_PYTHON),
+  concept("python-lists-and-dictionaries", "Lists & Dictionaries",
+    "Ordered collections and key-value records — the two structures that hold almost all real data.",
+    0, 105, 15, 55, "Python", {
+      what: "A list is an ordered, changeable sequence: scores = [72, 45, 90], accessed by index (scores[0]), grown with .append(), sliced with scores[1:3], and sorted with sorted(). A dictionary maps keys to values: user = {\"name\": \"Maya\", \"xp\": 860} — exactly the shape of JSON from APIs. Tuples are immutable lists; sets hold unique values. List comprehensions ([s * 2 for s in scores]) build new lists in one readable line.",
+      why: "Real data is collections of records: a list of dictionaries is a table, an API response, a dataset. Mastering these two structures unlocks data work, APIs and most interview questions.",
+      how: "Iterate lists with for, dictionaries with .items(); check membership with in; use .get(key, default) to avoid KeyError on missing keys. Copy before mutating when the original must survive (new = old.copy()).",
+      when: "Storing records, counting occurrences, grouping data, parsing API/JSON responses.",
+      where: "In memory in every script; dictionaries convert to JSON with json.dumps for APIs and files.",
+      which: "List for ordered items, dict for named fields, set for uniqueness/membership, tuple for fixed pairs like coordinates.",
+      whatIf: "Assigning b = a for a list shares the same object — appending to b also changes a. Use .copy() (or list(a)) when you need an independent copy.",
+      flow: flow(
+        ["List", "Ordered items by index"],
+        ["Dictionary", "Values by key"],
+        ["Iterate", "for / .items()"],
+        ["Transform", "Comprehensions"],
+      ),
+      code: { lang: "python", code: "learners = [\n    {\"name\": \"Maya\", \"xp\": 860},\n    {\"name\": \"Kenji\", \"xp\": 1950},\n]\nfor learner in learners:\n    print(learner[\"name\"], learner.get(\"xp\", 0))\nnames = [l[\"name\"] for l in learners]" },
+      quiz: quiz(
+        ["user.get(\"email\", \"unknown\") returns…",
+          ["An error if missing", "\"unknown\" if the key is missing", "None always", "The whole dict"], 1,
+          ".get with a default avoids KeyError crashes."],
+        ["b = a where a is a list means…",
+          ["b is an independent copy", "b and a point at the same list", "b is a tuple", "An error"], 1,
+          "Assignment shares; .copy() duplicates."],
+        ["A list of dictionaries most resembles…",
+          ["A CSS file", "A table / JSON array of records", "An image", "A function"], 1,
+          "Rows as dicts, the table as a list — the shape of API data."],
+      ),
+    }, TRACK_PYTHON),
+  concept("python-data-and-files", "Files, CSV & Data Thinking",
+    "Read real data from files, clean it, and summarise it — the first step of every data project.",
+    0, 106, 14, 55, "Data", {
+      what: "Data work starts with files: text, CSV (comma-separated rows, like a spreadsheet export) and JSON. Python's with open(...) as f: pattern opens and reliably closes files; the csv module turns rows into dictionaries; json.load parses JSON into lists/dicts. Data thinking means asking: what does each row represent, what is missing or messy, and what summary answers the question — counts, averages, group totals.",
+      why: "Analysts and AI engineers spend most of their time loading and cleaning data, not modelling. Reading a CSV, handling missing values and computing honest summaries is the foundation everything else stands on.",
+      how: "Open with encoding=\"utf-8\", read rows as dicts, convert numeric strings to numbers, skip or flag empty fields, then aggregate with loops and dictionaries (totals by category). Write results back with csv/json writers. Later, pandas does all of this faster — but the thinking stays identical.",
+      when: "Reports, datasets, logs, exports from other tools, preparing data for charts or ML.",
+      where: "Local files first; the same patterns read from APIs and databases once the basics click.",
+      which: "csv module for tabular exports, json for nested/API data, plain text for logs. Always specify encoding.",
+      whatIf: "Numbers in CSV files arrive as strings — \"90\" + \"10\" gives \"9010\", not 100. Convert types explicitly and decide what missing values mean before averaging.",
+      flow: flow(
+        ["Open", "with open(...) as f"],
+        ["Parse", "csv / json into dicts"],
+        ["Clean", "Types, missing values"],
+        ["Summarise", "Counts, averages, groups"],
+      ),
+      code: { lang: "python", code: "import csv\n\ntotals = {}\nwith open(\"scores.csv\", encoding=\"utf-8\") as f:\n    for row in csv.DictReader(f):\n        name = row[\"name\"]\n        totals[name] = totals.get(name, 0) + int(row[\"xp\"])\nprint(totals)" },
+      quiz: quiz(
+        ["Values read from a CSV file are…",
+          ["Numbers automatically", "Strings until you convert them", "Booleans", "Dictionaries"], 1,
+          "CSV is text; int()/float() conversion is your job."],
+        ["The with open(...) pattern guarantees…",
+          ["Faster reading", "The file is closed even if an error occurs", "The file is encrypted", "No encoding issues"], 1,
+          "Context managers clean up resources reliably."],
+        ["Before averaging a column you should check…",
+          ["The file name", "Missing/empty values and what they mean", "Your Python version", "The folder size"], 1,
+          "Silent missing data quietly corrupts every summary."],
+      ),
+    }, TRACK_PYTHON),
 ];
 
 const CONCEPT_BY_SLUG = new Map(CONCEPTS.map((c) => [c.slug, c]));
-const ORDERED_CONCEPTS = [...CONCEPTS].sort((a, b) => a.order - b.order);
+const trackRank = (t) => (t === TRACK_WEB ? 0 : 1);
+const ORDERED_CONCEPTS = [...CONCEPTS].sort(
+  (a, b) => trackRank(a.track) - trackRank(b.track) || a.order - b.order);
+
+// ----------------------------------------------------------------------------
+// 2b. COMPARISONS — fresh "X vs Y" explainers for the Explore/compare pages.
+// ----------------------------------------------------------------------------
+const COMPARISONS = [
+  {
+    slug: "react-vs-nextjs", title: "React vs Next.js", a: "React", b: "Next.js",
+    tag: "Frontend",
+    summary: "React is the UI library; Next.js is the full framework built on top of it. The question is rarely either/or — it is how much structure your project needs.",
+    intro: "React gives you components, state and rendering — and leaves routing, data fetching, SEO and deployment choices to you. Next.js makes those choices for you: file-based routing, server rendering, API routes and image optimisation in one opinionated package. Almost every Next.js app is a React app; not every React app needs Next.js.",
+    rows: [
+      { aspect: "What it is", a: "A JavaScript library for building user interfaces from components.", b: "A React framework with routing, server rendering and backend endpoints built in." },
+      { aspect: "Routing", a: "Bring your own (React Router) or none for single-screen apps.", b: "File-based: folders in app/ become URLs, including dynamic [slug] routes." },
+      { aspect: "Rendering", a: "Client-side by default; SSR needs extra setup.", b: "Server Components, SSR, static generation and streaming out of the box." },
+      { aspect: "SEO & first paint", a: "Weak by default — crawlers see an empty shell until JS runs.", b: "Strong — HTML arrives rendered, metadata APIs included." },
+      { aspect: "Backend", a: "Separate server required (Express, etc.).", b: "Route handlers and Server Actions in the same repo." },
+      { aspect: "Learning curve", a: "Smaller surface; master components and hooks first.", b: "More concepts: server/client boundary, caching, layouts." },
+    ],
+    chooseA: [
+      "You are learning React fundamentals and want the smallest possible surface.",
+      "Your app is a dashboard behind login where SEO does not matter.",
+      "You already have a separate backend and only need an interactive UI.",
+    ],
+    chooseB: [
+      "Public pages must rank on Google and load fast on phones.",
+      "You want frontend + API in one deployable project.",
+      "You are building a product, portfolio or e-commerce site to ship.",
+    ],
+    verdict: "Learn React first — components, props, state — then adopt Next.js when you ship real products. That order makes Next.js feel like a superpower instead of magic, and it is the combination most job posts ask for.",
+  },
+  {
+    slug: "sql-vs-nosql", title: "SQL vs NoSQL", a: "SQL (PostgreSQL)", b: "NoSQL (MongoDB)",
+    tag: "Database",
+    summary: "Tables with strict relations versus flexible documents. Both are excellent; the shape of your data and the guarantees you need decide.",
+    intro: "SQL databases model data as tables linked by foreign keys and enforce structure with schemas and constraints. NoSQL document databases like MongoDB store JSON-like documents that can nest related data together and evolve shape freely. The debate is not about which is 'better' — it is about relations and transactions versus flexibility and document-shaped reads.",
+    rows: [
+      { aspect: "Data model", a: "Tables, rows, columns; relations via foreign keys and JOINs.", b: "Collections of JSON-like documents; nesting and arrays allowed." },
+      { aspect: "Schema", a: "Strict and enforced — migrations to change shape.", b: "Flexible per document; discipline is your job." },
+      { aspect: "Transactions", a: "Strong ACID guarantees across tables by default.", b: "Single-document atomicity; multi-document transactions exist but cost more." },
+      { aspect: "Query style", a: "SQL: declarative, joins, aggregations, decades of tooling.", b: "Query objects and aggregation pipelines, close to JavaScript." },
+      { aspect: "Scaling", a: "Vertical first; horizontal needs planning (read replicas, sharding).", b: "Built-in sharding story for very large write volumes." },
+      { aspect: "Best fit", a: "Orders, payments, bookings, permissions, reporting.", b: "Feeds, catalogs, user profiles, rapidly evolving product data." },
+    ],
+    chooseA: [
+      "Money, bookings or inventory must never be inconsistent.",
+      "Your data is naturally relational and reports matter.",
+      "You want the database to enforce correctness for you.",
+    ],
+    chooseB: [
+      "Records are self-contained documents read as a whole (posts, profiles).",
+      "The shape of data is still evolving every week.",
+      "You think in JSON and want the database to match your API.",
+    ],
+    verdict: "For a first full-stack product either works. Choose PostgreSQL when correctness and relations dominate, MongoDB when documents and speed of iteration dominate — and learn the other next, because real teams run both.",
+  },
+  {
+    slug: "rest-vs-graphql", title: "REST vs GraphQL", a: "REST", b: "GraphQL",
+    tag: "API",
+    summary: "Fixed endpoints returning fixed shapes versus one endpoint where clients ask for exactly the fields they need.",
+    intro: "REST exposes resources as URLs (/posts, /users/:id) with HTTP methods as verbs; each endpoint returns a shape the server decides. GraphQL exposes a single endpoint and a typed schema; clients send queries naming exactly the fields they want, including nested relations, in one request. REST optimises for simplicity and caching; GraphQL optimises for flexible, precise data fetching across many clients.",
+    rows: [
+      { aspect: "Endpoints", a: "Many URLs, one per resource/action.", b: "One URL; queries and mutations describe the operation." },
+      { aspect: "Response shape", a: "Server decides; clients may over- or under-fetch.", b: "Client decides field by field; no wasted data." },
+      { aspect: "Caching", a: "HTTP caching works naturally per URL.", b: "Harder — POST queries bypass standard HTTP caches." },
+      { aspect: "Versioning", a: "URL versions (/v2) or careful additive changes.", b: "Schema evolves additively; fields deprecated, rarely versioned." },
+      { aspect: "Tooling & learning", a: "curl, browsers and status codes — universally understood.", b: "Schema explorers are lovely; setup and N+1 pitfalls add complexity." },
+      { aspect: "File uploads / simple CRUD", a: "Straightforward multipart and forms.", b: "Possible but awkward; often kept on REST endpoints." },
+    ],
+    chooseA: [
+      "You are building your first APIs and want debuggable simplicity.",
+      "Public APIs, webhooks, uploads and HTTP caching matter.",
+      "One web client consumes the API — shapes can match screens.",
+    ],
+    chooseB: [
+      "Web, mobile and partner clients need different shapes of the same data.",
+      "Screens need deeply nested relations in one round trip.",
+      "Your team can invest in schema design and query-cost guardrails.",
+    ],
+    verdict: "Default to REST — it is simpler to build, cache, secure and hire for. Reach for GraphQL when many clients over-fetching becomes a measured problem, not a hypothetical one. Many products run REST for actions and GraphQL for reads.",
+  },
+  {
+    slug: "javascript-vs-python", title: "JavaScript vs Python", a: "JavaScript", b: "Python",
+    tag: "Languages",
+    summary: "The language of the browser versus the language of data and AI. Career-wise, the honest answer is often 'both, in some order'.",
+    intro: "JavaScript runs everywhere the web runs — browsers natively, servers via Node.js — making it the only language that covers frontend and backend in one stack. Python prioritises readability and dominates data science, machine learning, automation and scripting, with strong backend frameworks too. They solve overlapping problems with different centres of gravity.",
+    rows: [
+      { aspect: "Home turf", a: "The browser; full-stack web with Node/Next.js.", b: "Data, AI/ML, automation, scientific computing." },
+      { aspect: "Syntax feel", a: "Braces, async everywhere, fast-moving ecosystem.", b: "Indentation, reads like pseudocode, batteries included." },
+      { aspect: "Frontend", a: "Native — React, Vue, plain DOM.", b: "Not a browser language (transpiler experiments aside)." },
+      { aspect: "Backend", a: "Node/Express, Next.js route handlers.", b: "FastAPI, Django, Flask." },
+      { aspect: "Data & AI", a: "Growing (TensorFlow.js) but secondary.", b: "Dominant: pandas, NumPy, PyTorch, scikit-learn." },
+      { aspect: "Job market", a: "Huge for web/product roles everywhere.", b: "Huge for data/AI/backend and automation roles." },
+    ],
+    chooseA: [
+      "You want to build websites and web apps end to end.",
+      "You like instant visual feedback in the browser.",
+      "Your target roles say React, Next.js or Node.",
+    ],
+    chooseB: [
+      "You are heading toward data analysis, AI or automation.",
+      "You want the gentlest first language for concepts.",
+      "Your work involves scripts, files, spreadsheets and datasets.",
+    ],
+    verdict: "Pick by destination: web products → JavaScript first; data/AI → Python first. Concepts transfer almost completely, so the second language later costs weeks, not months — which is why Kovimera teaches both tracks.",
+  },
+];
+const COMPARISON_BY_SLUG = new Map(COMPARISONS.map((c) => [c.slug, c]));
+
+// Daily mission tasks (Phase 2) — order is display order.
+const MISSION_TASKS = [
+  { id: "lesson", label: "Complete a lesson", description: "Finish one concept lesson and its quiz.", xp: 30, href: "/learn" },
+  { id: "revision", label: "Finish a revision quiz", description: "Answer one spaced-revision question.", xp: 20, href: "/revision" },
+  { id: "community", label: "Post or comment", description: "Share progress or help another learner.", xp: 15, href: "/create" },
+  { id: "explore", label: "Explore a comparison or concept", description: "Read a comparison or open a new concept.", xp: 10, href: "/compare" },
+];
+// Spaced-revision intervals per stage (days): stage 1 → +1d, 2 → +3d, 3 → +7d, 4 → +30d.
+const REVISION_INTERVALS = [1, 3, 7, 30];
+const CHALLENGE = {
+  id: "7-day-build-challenge",
+  title: "7-Day Build Challenge",
+  description: "Complete one concept and ship one tiny project every day for a week. Post your progress daily and react to two other learners.",
+  xp: 100,
+};
+
 
 // ----------------------------------------------------------------------------
 // 3. SEED DATA — fresh demo content. Used in demo mode, and inserted into
@@ -826,10 +1316,48 @@ function seedData() {
       verifiedSkills: [skill("Accessibility Basics", 97, "accessibility-basics")],
       projects: [project("Contrast Checker", "Checks colour pairs against WCAG ratios with live preview.", ["JavaScript", "CSS"], "")],
     },
+    {
+      id: "u_david", name: "David Osei", username: "david", email: "david@kovimera.app",
+      passwordHash: hash("david1234"), role: "mentor",
+      headline: "Backend engineer · API & database mentor", targetRole: "Staff Backend Engineer",
+      bio: "I help learners design APIs and data models that survive real users. Ask me about Express, MongoDB, SQL and deployment.",
+      location: "Accra, Ghana", avatarColor: "#0f766e", verified: true,
+      xp: 4100, streak: 26, joinedAt: daysAgo(300),
+      following: ["u_maya", "u_aisha"], savedPostIds: [], progress: {},
+      verifiedSkills: [skill("Express Servers", 98, "express-servers"), skill("REST API Design", 97, "rest-api-design")],
+      projects: [project("Payments Sandbox Kit", "Test harness for webhook-driven payment flows.", ["Node", "Express"], "")],
+    },
+    {
+      id: "u_nora", name: "Nora Patel", username: "nora", email: "nora@kovimera.app",
+      passwordHash: hash("nora1234"), role: "learner", track: TRACK_PYTHON,
+      headline: "Python & data beginner, spreadsheet escapee", targetRole: "Data Analyst",
+      bio: "Five years in spreadsheets, now learning Python to automate the boring parts and analyse properly.",
+      location: "London, UK", avatarColor: "#db2777", verified: true,
+      xp: 720, streak: 8, joinedAt: daysAgo(45),
+      following: ["u_maya", "u_lucas"], savedPostIds: [], progress: {
+        "python-first-steps": 100, "python-variables-and-types": 100,
+        "python-conditions-and-loops": 90,
+      },
+      verifiedSkills: [skill("Python First Steps", 95, "python-first-steps")],
+      projects: [project("Expense CSV Cleaner", "Turns messy bank exports into tidy monthly summaries.", ["Python", "CSV"], "")],
+    },
+    {
+      id: "u_lucas", name: "Lucas Silva", username: "lucas", email: "lucas@kovimera.app",
+      passwordHash: hash("lucas1234"), role: "learner", track: TRACK_PYTHON,
+      headline: "Learning Python for automation", targetRole: "Automation Engineer",
+      bio: "I automate repetitive office tasks with Python scripts. Currently on functions and dictionaries.",
+      location: "São Paulo, Brazil", avatarColor: "#65a30d", verified: false,
+      xp: 540, streak: 6, joinedAt: daysAgo(33),
+      following: ["u_nora"], savedPostIds: [], progress: {
+        "python-first-steps": 100, "python-variables-and-types": 85,
+      },
+      verifiedSkills: [],
+      projects: [project("File Renamer", "Batch-renames photos by date with a preview mode.", ["Python"], "")],
+    },
   ];
 
-  const post = (id, authorId, type, title, body, tags, link, helpfulBy, inspiringBy, createdAt) =>
-    ({ id, authorId, type, title, body, tags, link, helpfulBy, inspiringBy, createdAt });
+  const post = (id, authorId, type, title, body, tags, link, helpfulBy, inspiringBy, createdAt, groupSlug = null) =>
+    ({ id, authorId, type, title, body, tags, link, helpfulBy, inspiringBy, createdAt, groupSlug });
 
   const posts = [
     post("p_maya_api", "u_maya", "progress", "Finished Level 1 — APIs, here I come",
@@ -856,6 +1384,24 @@ function seedData() {
     post("p_diego_league", "u_diego", "project", "Fixtures page for our football league",
       "First real users: 60 players checking fixtures on their phones every weekend. Mobile-first CSS paid off immediately. Next: a tiny admin form so captains can update scores themselves.",
       ["html", "css", "project"], "", ["u_maya", "u_liam"], ["u_kenji", "u_priya"], hoursAgo(70)),
+    post("p_group_level0", "u_diego", "progress", "Week 1 in Level 0 — terminal finally makes sense",
+      "cd, ls, mkdir, node. I stopped fearing the black window. If you are stuck on Files, Folders & the Terminal, ask me — explaining it is how I am locking it in.",
+      ["level-0", "terminal"], "", ["u_maya", "u_emma"], ["u_nora"], hoursAgo(9), "level-0-beginners"),
+    post("p_group_frontend", "u_kenji", "project", "Card layout pattern I reuse everywhere",
+      "Grid for the gallery, Flexbox inside each card, gap instead of margins. Sharing the pattern that ended my layout struggles — feedback welcome, especially on the mobile breakpoint.",
+      ["css", "layout", "react"], "", ["u_maya", "u_sofia", "u_emma"], ["u_liam"], hoursAgo(15), "frontend-builders"),
+    post("p_group_backend", "u_liam", "question", "Review my quiz API routes?",
+      "GET /api/quizzes, POST /api/quizzes, PATCH /api/quizzes/:id, POST /api/quizzes/:id/answers. Sofia suggested posting here so everyone learns. What would you change?",
+      ["api", "rest", "express"], "", ["u_david", "u_aisha"], ["u_priya"], hoursAgo(18), "backend-and-apis"),
+    post("p_group_backend2", "u_david", "progress", "Mentor tip: design the error shape first",
+      "Before writing routes, decide your error JSON ({ error: '...' }) and status codes. Every client you ever build will thank you. Full reasoning in the REST API Design concept.",
+      ["api", "backend", "mentor-tip"], "", ["u_aisha", "u_liam", "u_priya"], ["u_maya"], hoursAgo(40), "backend-and-apis"),
+    post("p_group_python", "u_nora", "project", "CSV cleaner: 2 hours of spreadsheet work → 4 seconds",
+      "Read the bank export with csv.DictReader, converted amounts to float, grouped by category with a dictionary. The Files, CSV & Data Thinking concept is basically my project diary now.",
+      ["python", "csv", "data"], "", ["u_lucas", "u_maya"], ["u_priya"], hoursAgo(11), "python-starters"),
+    post("p_group_python2", "u_lucas", "question", "Lists vs dictionaries — when do you switch?",
+      "I keep storing learner records as parallel lists (names[], scores[]) and it feels fragile. Is a list of dictionaries always the answer, or are there cases where parallel lists win?",
+      ["python", "question"], "", ["u_nora"], ["u_maya"], hoursAgo(22), "python-starters"),
   ];
 
   const comment = (id, postId, authorId, body, createdAt) => ({ id, postId, authorId, body, createdAt });
@@ -879,7 +1425,162 @@ function seedData() {
     notif("n6", "u_maya", "u_sofia", "mentor", "Sofia Ramirez verified your CSS Layout skill", true, daysAgo(3)),
   ];
 
-  return { users, posts, comments, notifications };
+  // ---- Phase 2 seed: stories, groups, messages, mistakes, mentor requests --
+  const story = (id, authorId, text, bg, createdAt) => ({
+    id, authorId, text, bg, createdAt,
+    expiresAt: new Date(new Date(createdAt).getTime() + 24 * 3600e3).toISOString(),
+    seenBy: [],
+  });
+  const stories = [
+    story("s_sofia", "u_sofia", "Mentor office hours today: bring one CSS layout you are stuck on and we will fix it live. 💬",
+      "linear-gradient(135deg,#e11d63,#7c3aed)", hoursAgo(1)),
+    story("s_maya", "u_maya", "Level 1 complete! 🎉 Starting APIs today — wish me luck, Level 2 crew.",
+      "linear-gradient(135deg,#0ea5a4,#155e8a)", hoursAgo(2)),
+    story("s_kenji", "u_kenji", "Kanji Flashcards v2 shipped. Spaced repetition really works — my retention doubled.",
+      "linear-gradient(135deg,#7c3aed,#2563eb)", hoursAgo(4)),
+    story("s_aisha", "u_aisha", "Indexed a collection, queries went 900ms → 22ms. Databases are magic when you measure. ⚡",
+      "linear-gradient(135deg,#d97706,#dc2626)", hoursAgo(6)),
+    story("s_nora", "u_nora", "Cleaned my first messy CSV with Python today. Spreadsheet me is jealous. 🐍",
+      "linear-gradient(135deg,#db2777,#d97706)", hoursAgo(8)),
+    story("s_emma", "u_emma", "Reminder: tab through your page today. If you cannot see focus, neither can your users.",
+      "linear-gradient(135deg,#0891b2,#059669)", hoursAgo(10)),
+  ];
+  // Maya has already seen Sofia's story, so the seen state is visible in demo.
+  stories[0].seenBy = ["u_maya"];
+
+  const group = (id, slug, name, description, emoji, track, level, memberIds, createdBy, createdAt) =>
+    ({ id, slug, name, description, emoji, track, level, memberIds, createdBy, createdAt });
+  const groups = [
+    group("g_level0", "level-0-beginners", "Level 0 Beginners",
+      "Just starting? Ask anything here — no question is too basic. Share your first wins and find study buddies at your pace.",
+      "🌱", TRACK_WEB, 0,
+      ["u_maya", "u_diego", "u_emma", "u_nora", "u_lucas", "u_sofia"], "u_sofia", daysAgo(60)),
+    group("g_frontend", "frontend-builders", "Frontend Builders",
+      "HTML, CSS, JavaScript and React builders sharing layouts, components and feedback on live projects.",
+      "🎨", TRACK_WEB, 1,
+      ["u_maya", "u_kenji", "u_emma", "u_sofia", "u_liam", "u_diego"], "u_kenji", daysAgo(55)),
+    group("g_backend", "backend-and-apis", "Backend & APIs",
+      "Express, databases, auth and deployment. Post your API designs for review before you build them.",
+      "🛠️", TRACK_WEB, 3,
+      ["u_aisha", "u_liam", "u_priya", "u_david", "u_sofia"], "u_david", daysAgo(50)),
+    group("g_python", "python-starters", "Python Starters",
+      "Python & Data track crew: scripts, CSVs, automation wins and gentle code reviews for beginners.",
+      "🐍", TRACK_PYTHON, 0,
+      ["u_nora", "u_lucas", "u_maya", "u_priya"], "u_nora", daysAgo(30)),
+  ];
+
+  const message = (id, fromId, toId, text, read, createdAt) =>
+    ({ id, fromId, toId, text, read, createdAt });
+  const messages = [
+    message("m1", "u_sofia", "u_maya", "Hi Maya! Saw you finished Level 1 — congratulations. 🎉", true, hoursAgo(26)),
+    message("m2", "u_maya", "u_sofia", "Thank you! Your status-code guide saved me twice already.", true, hoursAgo(25)),
+    message("m3", "u_sofia", "u_maya", "When you start What Is an API?, keep the Network tab open and tell me what surprises you.", true, hoursAgo(25)),
+    message("m4", "u_sofia", "u_maya", "Also: I endorsed your CSS Layout skill on your profile. Recruiters notice verified work like that.", false, hoursAgo(3)),
+    message("m5", "u_kenji", "u_maya", "Your bakery site layout is so clean. How did you do the menu grid?", true, hoursAgo(30)),
+    message("m6", "u_maya", "u_kenji", "CSS Grid with auto-fit + minmax — the CSS Layout concept walks through it. Want my notes?", true, hoursAgo(29)),
+    message("m7", "u_kenji", "u_maya", "Yes please! And I can review your first API project when you build it.", false, hoursAgo(5)),
+    message("m8", "u_aisha", "u_maya", "Study buddy check-in: I am revising databases this week, you are on APIs. Swap quiz questions on Friday?", true, hoursAgo(50)),
+    message("m9", "u_maya", "u_aisha", "Deal. I will bring three API questions, you bring three MongoDB ones.", true, hoursAgo(49)),
+    message("m10", "u_liam", "u_sofia", "Sofia, could you review my quiz API routes when you have a moment?", true, hoursAgo(20)),
+    message("m11", "u_sofia", "u_liam", "Of course — post them in Backend & APIs and tag me, so everyone learns from the review.", true, hoursAgo(19)),
+    message("m12", "u_nora", "u_lucas", "Your file renamer idea is great. Have you tried pathlib yet?", true, hoursAgo(12)),
+    message("m13", "u_lucas", "u_nora", "Not yet — that is my weekend project. Your CSV cleaner inspired me!", false, hoursAgo(11)),
+  ];
+
+  const mistake = (id, userId, conceptSlug, conceptTitle, question, chosen, correctAnswer, explanation, mastered, manual, createdAt) =>
+    ({ id, userId, conceptSlug, conceptTitle, question, chosen, correctAnswer, explanation, mastered, manual, createdAt });
+  const mistakes = [
+    mistake("mk1", "u_maya", "css-layout", "CSS Layout: Flexbox & Grid",
+      "A navbar with logo left and links right is a job for…",
+      "Grid only", "Flexbox with justify-content: space-between",
+      "One row, distributed ends — classic Flexbox. Grid shines when rows and columns both matter.",
+      false, false, daysAgo(4)),
+    mistake("mk2", "u_maya", "javascript-basics", "JavaScript Basics",
+      "Why use === instead of ==?",
+      "It is faster only", "It avoids surprising type coercion",
+      "=== compares value and type; == converts types first, so 0 == '' is true. Prefer === always.",
+      false, false, daysAgo(6)),
+    mistake("mk3", "u_maya", null, "My note",
+      "Remember: check the Network tab first",
+      "", "",
+      "When an API call fails, look at the Network tab status code before touching code. 401 = log in, 403 = no permission, 500 = server bug.",
+      true, true, daysAgo(2)),
+  ];
+
+  const mentorRequests = [
+    {
+      id: "mr_priya", userId: "u_priya", status: "pending", createdAt: daysAgo(1),
+      message: "I come from QA and now build full-stack features. I would love to mentor beginners on testing habits and debugging calmly — the skills that helped me most.",
+    },
+  ];
+
+  // ---- Per-user Phase 2 fields (defaults + seeded demo state) ---------------
+  // Deterministic pseudo-random activity so the graph looks real in demo mode
+  // and is stable between restarts.
+  const seededActivity = (seedText, density) => {
+    let seed = 0;
+    for (const ch of seedText) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const activity = {};
+    for (let d = 83; d >= 0; d -= 1) {
+      const date = new Date(Date.now() - d * 86400e3).toISOString().slice(0, 10);
+      const r = rand();
+      const count = r < 1 - density ? 0 : 1 + Math.floor(rand() * 5);
+      if (count > 0) activity[date] = count;
+    }
+    return activity;
+  };
+  const endorsement = (id, mentor, text, createdAt) => ({
+    id, mentorId: mentor.id, mentorName: mentor.name, mentorUsername: mentor.username, text, createdAt,
+  });
+  const byUsernameSeed = (name) => users.find((u) => u.username === name);
+  for (const u of users) {
+    u.track = u.track || TRACK_WEB;
+    u.endorsements = [];
+    u.revisions = [];
+    u.missions = {};
+    u.challengeJoined = false;
+    u.activity = u.role === "admin" ? {} : seededActivity(u.username, u.username === "maya" ? 0.72 : 0.5);
+  }
+  // Challenge participants (Maya has not joined yet, so she can try joining).
+  for (const name of ["sofia", "kenji", "aisha", "priya", "nora", "david"]) {
+    byUsernameSeed(name).challengeJoined = true;
+  }
+  // Endorsements on profiles (mentor-written, recruiter-visible).
+  byUsernameSeed("maya").endorsements = [
+    endorsement("e_maya_1", byUsernameSeed("sofia"),
+      "Maya's CSS layout work is genuinely job-ready: semantic markup, responsive grids, and she explains her choices clearly. A fast, careful learner.",
+      daysAgo(3)),
+    endorsement("e_maya_2", byUsernameSeed("david"),
+      "Reviewed Maya's study-timer code — clean functions, honest error handling, and she acted on every review comment. Strong hire signal.",
+      daysAgo(1)),
+  ];
+  byUsernameSeed("kenji").endorsements = [
+    endorsement("e_kenji_1", byUsernameSeed("sofia"),
+      "Kenji's component work is meticulous: accessible, well-tested, and beautifully organised. Frontend teams would be lucky to have him.",
+      daysAgo(5)),
+  ];
+  byUsernameSeed("aisha").endorsements = [
+    endorsement("e_aisha_1", byUsernameSeed("david"),
+      "Aisha designs data models like an experienced backend engineer — indexes, query patterns, the lot. Her market tracker proves it.",
+      daysAgo(2)),
+  ];
+  // Maya's spaced-revision queue: some already due so the page is never empty
+  // in demo, plus upcoming reviews. Stage = which review this is (1..4).
+  const revision = (slug, stage, dueAt) => ({ slug, stage, dueAt, lastReviewedAt: null });
+  byUsernameSeed("maya").revisions = [
+    revision("git-and-github", 3, daysAgo(1)),
+    revision("javascript-basics", 1, hoursAgo(5)),
+    revision("html-structure", 2, hoursAgo(2)),
+    revision("css-layout", 2, new Date(Date.now() + 2 * 86400e3).toISOString()),
+    revision("accessibility-basics", 1, new Date(Date.now() + 4 * 86400e3).toISOString()),
+  ];
+  byUsernameSeed("nora").revisions = [
+    revision("python-variables-and-types", 1, hoursAgo(3)),
+    revision("python-first-steps", 2, new Date(Date.now() + 1 * 86400e3).toISOString()),
+  ];
+
+  return { users, posts, comments, notifications, stories, groups, messages, mistakes, mentorRequests };
 }
 
 // ----------------------------------------------------------------------------
@@ -887,7 +1588,9 @@ function seedData() {
 //    Routes only ever touch `db`, so demo and mongo modes behave identically.
 //    Collections mirror the in-memory shapes (document _id === record id).
 // ----------------------------------------------------------------------------
-let db = { users: [], posts: [], comments: [], notifications: [] };
+const COLLECTIONS = ["users", "posts", "comments", "notifications",
+  "stories", "groups", "messages", "mistakes", "mentorRequests"];
+let db = Object.fromEntries(COLLECTIONS.map((name) => [name, []]));
 let mongoCollections = null;
 
 async function persist(collection, doc) {
@@ -918,12 +1621,8 @@ async function initData() {
   const client = new MongoClient(MONGODB_URI);
   await client.connect();
   const database = client.db(); // database name from the connection string
-  mongoCollections = {
-    users: database.collection("users"),
-    posts: database.collection("posts"),
-    comments: database.collection("comments"),
-    notifications: database.collection("notifications"),
-  };
+  mongoCollections = Object.fromEntries(
+    COLLECTIONS.map((name) => [name, database.collection(name)]));
   const load = async (name) =>
     (await mongoCollections[name].find({}).toArray()).map(({ _id, ...rest }) => rest);
   db.users = await load("users");
@@ -936,9 +1635,34 @@ async function initData() {
     }
     console.log(`[${CONFIG.name}] MongoDB connected — empty database seeded with demo content.`);
   } else {
-    db.posts = await load("posts");
-    db.comments = await load("comments");
-    db.notifications = await load("notifications");
+    for (const name of COLLECTIONS) {
+      if (name !== "users") db[name] = await load(name);
+    }
+    // Phase 1 → Phase 2 upgrade: an existing database has users but none of
+    // the new collections. Seed just those (ids reference the seed users,
+    // which a Phase 1 database already contains) and backfill user fields.
+    const phase2Collections = ["stories", "groups", "messages", "mistakes", "mentorRequests"];
+    if (phase2Collections.every((name) => db[name].length === 0)) {
+      const seed = seedData();
+      for (const name of phase2Collections) {
+        db[name] = seed[name];
+        if (db[name].length) {
+          await mongoCollections[name].insertMany(db[name].map((d) => ({ ...d, _id: d.id })));
+        }
+      }
+      const seedById = new Map(seed.users.map((u) => [u.id, u]));
+      for (const u of db.users) {
+        const seeded = seedById.get(u.id);
+        u.track = u.track || (seeded ? seeded.track : TRACK_WEB);
+        u.endorsements = u.endorsements || (seeded ? seeded.endorsements : []);
+        u.revisions = u.revisions || (seeded ? seeded.revisions : []);
+        u.missions = u.missions || {};
+        u.activity = u.activity || (seeded ? seeded.activity : {});
+        if (u.challengeJoined === undefined) u.challengeJoined = seeded ? seeded.challengeJoined : false;
+        await persist("users", u);
+      }
+      console.log(`[${CONFIG.name}] MongoDB upgraded to Phase 2 collections.`);
+    }
     console.log(`[${CONFIG.name}] MongoDB connected — loaded ${db.users.length} users, ${db.posts.length} posts.`);
   }
 }
@@ -969,21 +1693,35 @@ const userByUsername = (username) =>
   db.users.find((u) => u.username === String(username || "").toLowerCase());
 const followersOf = (userId) => db.users.filter((u) => (u.following || []).includes(userId)).length;
 
-function publicUser(u) {
+function publicUser(u, viewer = null) {
   if (!u) return null;
   return {
     id: u.id, name: u.name, username: u.username, email: u.email, role: u.role,
     headline: u.headline || "", targetRole: u.targetRole || "", bio: u.bio || "",
     location: u.location || "", avatarColor: u.avatarColor || "#0ea5a4",
     verified: Boolean(u.verified), level: levelFromXp(u.xp), xp: u.xp || 0,
-    streak: u.streak || 0, joinedAt: u.joinedAt,
+    streak: u.streak || 0, joinedAt: u.joinedAt, track: u.track || TRACK_WEB,
+    endorsements: u.endorsements || [],
+    following: viewer ? (viewer.following || []).includes(u.id) : false,
   };
 }
-function authorSummary(u) {
-  if (!u) return { id: null, name: "Former learner", username: "", avatarColor: "#64748b", verified: false, level: 1, headline: "" };
+function authorSummary(u, viewer = null) {
+  if (!u) return { id: null, name: "Former learner", username: "", avatarColor: "#64748b", verified: false, level: 1, headline: "", role: "learner", following: false };
   return {
     id: u.id, name: u.name, username: u.username, avatarColor: u.avatarColor || "#0ea5a4",
     verified: Boolean(u.verified), level: levelFromXp(u.xp), headline: u.headline || "",
+    role: u.role || "learner",
+    following: viewer ? (viewer.following || []).includes(u.id) : false,
+  };
+}
+// Compact user shape used by stories / conversations / study buddies.
+function miniUser(u, viewer = null) {
+  if (!u) return { id: null, username: "", name: "Former learner", avatarColor: "#64748b", level: 1, role: "learner", following: false };
+  return {
+    id: u.id, username: u.username, name: u.name,
+    avatarColor: u.avatarColor || "#0ea5a4", level: levelFromXp(u.xp),
+    role: u.role || "learner",
+    following: viewer ? (viewer.following || []).includes(u.id) : false,
   };
 }
 function publicPost(p, viewer) {
@@ -994,7 +1732,10 @@ function publicPost(p, viewer) {
   }
   return {
     id: p.id, type: p.type, title: p.title, body: p.body, tags: p.tags || [],
-    link: p.link || "", author: authorSummary(byId(db.users, p.authorId)),
+    link: p.link || "", author: authorSummary(byId(db.users, p.authorId), viewer),
+    group: p.groupSlug
+      ? { slug: p.groupSlug, name: (db.groups.find((g) => g.slug === p.groupSlug) || {}).name || p.groupSlug }
+      : null,
     reactions: { helpful: (p.helpfulBy || []).length, inspiring: (p.inspiringBy || []).length },
     myReactions,
     saved: viewer ? (viewer.savedPostIds || []).includes(p.id) : false,
@@ -1002,8 +1743,8 @@ function publicPost(p, viewer) {
     createdAt: p.createdAt,
   };
 }
-function publicComment(c) {
-  return { id: c.id, postId: c.postId, body: c.body, author: authorSummary(byId(db.users, c.authorId)), createdAt: c.createdAt };
+function publicComment(c, viewer = null) {
+  return { id: c.id, postId: c.postId, body: c.body, author: authorSummary(byId(db.users, c.authorId), viewer), createdAt: c.createdAt };
 }
 
 async function notify(userId, actor, type, text) {
@@ -1047,18 +1788,32 @@ const isEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const isUsername = (v) => /^[a-z0-9_]{3,24}$/.test(v);
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-// Progress: sequential by concept order; first incomplete = current.
+// Progress: sequential by concept order WITHIN each track; the first
+// incomplete concept of each track is "current", later ones are "locked".
+// currentSlug prefers the Full-Stack Web track (Phase 1 behaviour).
 function progressFor(user) {
   const done = user ? (user.progress || {}) : {};
-  let currentSlug = null;
   const statusBySlug = {};
-  for (const c of ORDERED_CONCEPTS) {
-    if (done[c.slug] !== undefined) statusBySlug[c.slug] = "done";
-    else if (!currentSlug) { currentSlug = c.slug; statusBySlug[c.slug] = "current"; }
-    else statusBySlug[c.slug] = "locked";
+  const currentByTrack = {};
+  for (const track of TRACKS) {
+    let currentFound = false;
+    for (const c of ORDERED_CONCEPTS.filter((x) => x.track === track)) {
+      if (done[c.slug] !== undefined) statusBySlug[c.slug] = "done";
+      else if (!currentFound) {
+        currentFound = true;
+        currentByTrack[track] = c.slug;
+        statusBySlug[c.slug] = "current";
+      } else statusBySlug[c.slug] = "locked";
+    }
   }
+  const currentSlug = currentByTrack[TRACK_WEB] || currentByTrack[TRACK_PYTHON] || null;
   const doneCount = ORDERED_CONCEPTS.filter((c) => statusBySlug[c.slug] === "done").length;
-  return { statusBySlug, currentSlug, doneCount };
+  return { statusBySlug, currentSlug, currentByTrack, doneCount };
+}
+function nextConceptInTrack(conceptObj) {
+  const inTrack = ORDERED_CONCEPTS.filter((c) => c.track === conceptObj.track);
+  const idx = inTrack.findIndex((c) => c.slug === conceptObj.slug);
+  return inTrack[idx + 1] || null;
 }
 function progressSummary(user) {
   const { doneCount, currentSlug } = progressFor(user);
@@ -1072,11 +1827,138 @@ function progressSummary(user) {
   };
 }
 
+// ---- Phase 2 helpers ---------------------------------------------------------
+const dateKey = (d = new Date()) => d.toISOString().slice(0, 10);
+const slugify = (text) =>
+  String(text || "").toLowerCase().trim()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "group";
+
+// Activity graph: counts per day, stored as { "YYYY-MM-DD": count } on the user.
+function recordActivity(user, amount = 1) {
+  if (!user) return;
+  user.activity = user.activity || {};
+  const key = dateKey();
+  user.activity[key] = (user.activity[key] || 0) + amount;
+}
+function activityArray(user, days = 84) {
+  const stored = (user && user.activity) || {};
+  const out = [];
+  for (let d = days - 1; d >= 0; d -= 1) {
+    const date = dateKey(new Date(Date.now() - d * 86400e3));
+    out.push({ date, count: stored[date] || 0 });
+  }
+  return out;
+}
+
+// Daily mission: per user per day { done: { taskId: true } }; XP awarded once.
+function missionFor(user) {
+  user.missions = user.missions || {};
+  const date = dateKey();
+  if (!user.missions[date]) user.missions[date] = { done: {} };
+  const done = user.missions[date].done || {};
+  const tasks = MISSION_TASKS.map((t) => ({ ...t, done: Boolean(done[t.id]) }));
+  return {
+    date, tasks,
+    earnedXp: tasks.filter((t) => t.done).reduce((sum, t) => sum + t.xp, 0),
+    totalXp: tasks.reduce((sum, t) => sum + t.xp, 0),
+    completedCount: tasks.filter((t) => t.done).length,
+  };
+}
+// Mark a mission task done (idempotent); awards its XP the first time only.
+// Returns true when this call newly completed the task. Caller persists user.
+function markMission(user, taskId) {
+  const task = MISSION_TASKS.find((t) => t.id === taskId);
+  if (!user || !task) return false;
+  user.missions = user.missions || {};
+  const date = dateKey();
+  if (!user.missions[date]) user.missions[date] = { done: {} };
+  if (user.missions[date].done[taskId]) return false;
+  user.missions[date].done[taskId] = true;
+  user.xp = (user.xp || 0) + task.xp;
+  return true;
+}
+
+// Spaced revision: completing a concept schedules stage 1 (+1d); correct
+// answers advance 1→2→3→4 (+1/+3/+7/+30d), wrong answers retry tomorrow.
+function scheduleRevision(user, slug) {
+  user.revisions = user.revisions || [];
+  if (user.revisions.some((r) => r.slug === slug)) return;
+  user.revisions.push({
+    slug, stage: 1,
+    dueAt: new Date(Date.now() + REVISION_INTERVALS[0] * 86400e3).toISOString(),
+    lastReviewedAt: null,
+  });
+}
+function revisionQuizFor(conceptObj, stage) {
+  const items = (conceptObj.lesson && conceptObj.lesson.quiz) || [];
+  if (!items.length) return null;
+  return items[(Math.max(1, stage) - 1) % items.length];
+}
+function dueRevisions(user) {
+  const now = Date.now();
+  return (user.revisions || [])
+    .filter((r) => CONCEPT_BY_SLUG.has(r.slug) && new Date(r.dueAt).getTime() <= now)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+}
+
+function publicStory(storyObj, viewer) {
+  return {
+    id: storyObj.id,
+    author: miniUser(byId(db.users, storyObj.authorId), viewer),
+    text: storyObj.text, bg: storyObj.bg,
+    createdAt: storyObj.createdAt, expiresAt: storyObj.expiresAt,
+    seen: viewer ? (storyObj.seenBy || []).includes(viewer.id) : false,
+    mine: viewer ? storyObj.authorId === viewer.id : false,
+  };
+}
+function publicGroup(g, viewer) {
+  return {
+    id: g.id, slug: g.slug, name: g.name, description: g.description || "",
+    emoji: g.emoji || "💬", track: g.track || TRACK_WEB,
+    level: g.level === undefined ? null : g.level,
+    memberCount: (g.memberIds || []).length,
+    joined: viewer ? (g.memberIds || []).includes(viewer.id) : false,
+    postCount: db.posts.filter((p) => p.groupSlug === g.slug).length,
+    createdAt: g.createdAt,
+  };
+}
+function publicMistake(m) {
+  return {
+    id: m.id, conceptSlug: m.conceptSlug || null, conceptTitle: m.conceptTitle || "",
+    question: m.question, chosen: m.chosen || "", correctAnswer: m.correctAnswer || "",
+    explanation: m.explanation || "", mastered: Boolean(m.mastered),
+    manual: Boolean(m.manual), createdAt: m.createdAt,
+  };
+}
+function publicMentorRequest(r, viewer = null) {
+  return {
+    id: r.id, user: publicUser(byId(db.users, r.userId), viewer),
+    message: r.message || "", status: r.status, createdAt: r.createdAt,
+  };
+}
+function challengePayload(viewer) {
+  // Ends at the end of the current week (Sunday 23:59 UTC); on Sunday itself
+  // it rolls to next Sunday so there is always time left to join.
+  const now = new Date();
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59));
+  let daysUntilSunday = (7 - now.getUTCDay()) % 7;
+  if (daysUntilSunday === 0) daysUntilSunday = 7;
+  end.setUTCDate(end.getUTCDate() + daysUntilSunday);
+  return {
+    id: CHALLENGE.id, title: CHALLENGE.title,
+    description: CHALLENGE.description, desc: CHALLENGE.description,
+    endsAt: end.toISOString(),
+    participants: db.users.filter((u) => u.challengeJoined).length,
+    joined: viewer ? Boolean(viewer.challengeJoined) : false,
+    xp: CHALLENGE.xp,
+  };
+}
+
 // ----------------------------------------------------------------------------
 // 6. ROUTES
 // ----------------------------------------------------------------------------
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline });
+  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 2 });
 });
 
 // ---- Auth -------------------------------------------------------------------
@@ -1094,6 +1976,7 @@ app.post("/api/auth/register", wrap(async (req, res) => {
   if (db.users.some((u) => u.email === email)) return res.status(409).json({ error: "An account with this email already exists" });
   if (userByUsername(username)) return res.status(409).json({ error: "That username is taken" });
 
+  const track = TRACKS.includes(clean(req.body?.track, 40)) ? clean(req.body.track, 40) : TRACK_WEB;
   const user = {
     id: `u_${randomUUID()}`, name, username, email,
     passwordHash: await bcrypt.hash(password, 10), role: "learner",
@@ -1101,6 +1984,8 @@ app.post("/api/auth/register", wrap(async (req, res) => {
     avatarColor: AVATAR_COLORS[username.length % AVATAR_COLORS.length],
     verified: false, xp: 0, streak: 0, joinedAt: new Date().toISOString(),
     following: [], savedPostIds: [], progress: {}, verifiedSkills: [], projects: [],
+    track, endorsements: [], revisions: [], missions: {},
+    activity: { [dateKey()]: 1 }, challengeJoined: false,
   };
   db.users.push(user);
   await persist("users", user);
@@ -1150,10 +2035,11 @@ app.get("/api/users/:username", optionalAuth, (req, res) => {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((p) => publicPost(p, req.user));
   res.json({
-    user: publicUser(user),
+    user: { ...publicUser(user, req.user), activity: activityArray(user) },
     posts,
     projects: user.projects || [],
     verifiedSkills: user.verifiedSkills || [],
+    endorsements: user.endorsements || [],
     stats: {
       followers: followersOf(user.id),
       following: (user.following || []).length,
@@ -1208,8 +2094,8 @@ app.get("/api/feed", optionalAuth, (req, res) => {
     .filter((u) => u.role !== "admin")
     .sort((a, b) => (b.xp || 0) - (a.xp || 0))
     .slice(0, 5)
-    .map(publicUser);
-  res.json({ posts, stories, mission, trendingLearners });
+    .map((u) => publicUser(u, req.user));
+  res.json({ posts, stories, mission, trendingLearners, challenge: challengePayload(req.user) });
 });
 
 app.post("/api/posts", requireAuth, wrap(async (req, res) => {
@@ -1226,12 +2112,27 @@ app.post("/api/posts", requireAuth, wrap(async (req, res) => {
   if (!title) return res.status(400).json({ error: "Title is required" });
   if (!body) return res.status(400).json({ error: "Body is required" });
   if (link && !/^https?:\/\//i.test(link)) return res.status(400).json({ error: "Link must start with http:// or https://" });
+  const groupSlug = clean(req.body?.groupSlug, 60) || null;
+  let group = null;
+  if (groupSlug) {
+    group = db.groups.find((g) => g.slug === groupSlug);
+    if (!group) return res.status(404).json({ error: "Group not found" });
+    // Posting to a group auto-joins it (contract: member or auto-join).
+    group.memberIds = group.memberIds || [];
+    if (!group.memberIds.includes(req.user.id)) {
+      group.memberIds.push(req.user.id);
+      await persist("groups", group);
+    }
+  }
   const post = {
     id: `p_${randomUUID()}`, authorId: req.user.id, type, title, body, tags, link,
-    helpfulBy: [], inspiringBy: [], createdAt: new Date().toISOString(),
+    helpfulBy: [], inspiringBy: [], createdAt: new Date().toISOString(), groupSlug,
   };
   db.posts.unshift(post);
   await persist("posts", post);
+  markMission(req.user, "community");
+  recordActivity(req.user);
+  await persist("users", req.user);
   res.status(201).json({ post: publicPost(post, req.user) });
 }));
 
@@ -1272,13 +2173,13 @@ app.post("/api/posts/:id/save", requireAuth, wrap(async (req, res) => {
   res.json({ saved, post: publicPost(post, req.user) });
 }));
 
-app.get("/api/posts/:id/comments", (req, res) => {
+app.get("/api/posts/:id/comments", optionalAuth, (req, res) => {
   const post = byId(db.posts, req.params.id);
   if (!post) return res.status(404).json({ error: "Post not found" });
   const comments = db.comments
     .filter((c) => c.postId === post.id)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map(publicComment);
+    .map((c) => publicComment(c, req.user));
   res.json({ comments });
 });
 
@@ -1294,30 +2195,47 @@ app.post("/api/posts/:id/comments", requireAuth, wrap(async (req, res) => {
   db.comments.push(comment);
   await persist("comments", comment);
   await notify(post.authorId, req.user, "comment", `${req.user.name} commented on your post`);
-  res.status(201).json({ comment: publicComment(comment) });
+  markMission(req.user, "community");
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.status(201).json({ comment: publicComment(comment, req.user) });
 }));
 
 // ---- Concepts / curriculum ----------------------------------------------------
+// Phase 2: two tracks. `levels` keeps the Phase 1 shape (Full-Stack Web,
+// now Levels 0–4); `tracks` groups every track; `concepts` is the flat list.
+// Every concept summary carries track + level + status.
 app.get("/api/concepts", optionalAuth, (req, res) => {
   const { statusBySlug, currentSlug } = progressFor(req.user);
   const done = req.user ? (req.user.progress || {}) : {};
-  const levels = [0, 1, 2, 3].map((level) => ({
-    level,
-    title: LEVEL_TITLES[level],
-    concepts: ORDERED_CONCEPTS.filter((c) => c.level === level).map((c) => ({
-      slug: c.slug, title: c.title, summary: c.summary, minutes: c.minutes,
-      xp: c.xp, topic: c.topic, status: statusBySlug[c.slug],
-      score: done[c.slug] !== undefined ? done[c.slug] : null,
-    })),
-  }));
+  const summarize = (c) => ({
+    slug: c.slug, title: c.title, summary: c.summary, minutes: c.minutes,
+    xp: c.xp, topic: c.topic, track: c.track, level: c.level, order: c.order,
+    status: statusBySlug[c.slug],
+    score: done[c.slug] !== undefined ? done[c.slug] : null,
+  });
+  const levelsFor = (track) => {
+    const levelNumbers = [...new Set(
+      ORDERED_CONCEPTS.filter((c) => c.track === track).map((c) => c.level))].sort((a, b) => a - b);
+    return levelNumbers.map((level) => ({
+      level,
+      title: (TRACK_LEVEL_TITLES[track] || {})[level] || `Level ${level}`,
+      track,
+      concepts: ORDERED_CONCEPTS
+        .filter((c) => c.track === track && c.level === level)
+        .map(summarize),
+    }));
+  };
   const summary = progressSummary(req.user);
   const current = currentSlug ? CONCEPT_BY_SLUG.get(currentSlug) : null;
   res.json({
-    levels,
+    levels: levelsFor(TRACK_WEB),
+    tracks: TRACKS.map((track) => ({ track, levels: levelsFor(track) })),
+    concepts: ORDERED_CONCEPTS.map(summarize),
     progress: summary.progress,
     streak: summary.streak, xp: summary.xp, level: summary.level,
     continueConcept: current
-      ? { slug: current.slug, title: current.title, level: current.level, minutes: current.minutes, xp: current.xp }
+      ? { slug: current.slug, title: current.title, level: current.level, track: current.track, minutes: current.minutes, xp: current.xp }
       : null,
   });
 });
@@ -1326,8 +2244,7 @@ app.get("/api/concepts/:slug", optionalAuth, (req, res) => {
   const found = CONCEPT_BY_SLUG.get(req.params.slug);
   if (!found) return res.status(404).json({ error: "Concept not found" });
   const { statusBySlug } = progressFor(req.user);
-  const idx = ORDERED_CONCEPTS.findIndex((c) => c.slug === found.slug);
-  const next = ORDERED_CONCEPTS[idx + 1] || null;
+  const next = nextConceptInTrack(found);
   res.json({ concept: found, status: statusBySlug[found.slug], nextSlug: next ? next.slug : null });
 });
 
@@ -1344,11 +2261,14 @@ app.post("/api/concepts/:slug/complete", requireAuth, wrap(async (req, res) => {
   if (!alreadyDone) {
     req.user.xp = (req.user.xp || 0) + found.xp;
     req.user.streak = (req.user.streak || 0) + 1;
+    recordActivity(req.user);
   }
+  // Phase 2: schedule spaced revision + auto-complete today's lesson mission.
+  scheduleRevision(req.user, found.slug);
+  markMission(req.user, "lesson");
   await persist("users", req.user);
   const summary = progressSummary(req.user);
-  const idx = ORDERED_CONCEPTS.findIndex((c) => c.slug === found.slug);
-  const next = ORDERED_CONCEPTS[idx + 1] || null;
+  const next = nextConceptInTrack(found);
   res.json({
     progress: summary.progress, streak: summary.streak, xp: summary.xp,
     level: summary.level, nextSlug: next ? next.slug : null,
@@ -1367,7 +2287,7 @@ app.get("/api/explore", optionalAuth, (req, res) => {
     .filter((c) => !topic || c.topic.toLowerCase() === topic)
     .map((c) => ({
       slug: c.slug, title: c.title, summary: c.summary, level: c.level,
-      minutes: c.minutes, xp: c.xp, topic: c.topic,
+      minutes: c.minutes, xp: c.xp, topic: c.topic, track: c.track,
     }));
   const posts = [...db.posts]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -1378,18 +2298,27 @@ app.get("/api/explore", optionalAuth, (req, res) => {
     .filter((u) => u.role !== "admin")
     .filter((u) => matches(u.name, u.username, u.headline, u.targetRole))
     .sort((a, b) => (b.xp || 0) - (a.xp || 0))
-    .map(publicUser);
+    .map((u) => publicUser(u, req.user));
   res.json({
     concepts, posts, learners,
-    challenge: {
-      title: "7-Day Build Challenge",
-      desc: "Complete one concept and ship one tiny project every day for a week. Post your progress daily and react to two other learners.",
-    },
+    comparisons: COMPARISONS.map(({ slug, title, a, b, summary, tag }) =>
+      ({ slug, title, a, b, summary, tag })),
+    challenge: challengePayload(req.user),
   });
 });
 
 // ---- Notifications --------------------------------------------------------------
-app.get("/api/notifications", requireAuth, (req, res) => {
+app.get("/api/notifications", requireAuth, wrap(async (req, res) => {
+  const due = dueRevisions(req.user);
+  if (due.length) {
+    const alreadyToday = db.notifications.some((n) =>
+      n.userId === req.user.id && n.type === "revision" &&
+      dateKey(new Date(n.createdAt)) === dateKey());
+    if (!alreadyToday) {
+      await notify(req.user.id, null, "revision",
+        `You have ${due.length} revision${due.length === 1 ? "" : "s"} due today — a few minutes keeps concepts in memory`);
+    }
+  }
   const notifications = db.notifications
     .filter((n) => n.userId === req.user.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -1399,7 +2328,7 @@ app.get("/api/notifications", requireAuth, (req, res) => {
       actor: n.actorId ? authorSummary(byId(db.users, n.actorId)) : null,
     }));
   res.json({ notifications });
-});
+}));
 
 app.post("/api/notifications/read", requireAuth, wrap(async (req, res) => {
   for (const n of db.notifications) {
@@ -1409,6 +2338,467 @@ app.post("/api/notifications/read", requireAuth, wrap(async (req, res) => {
     }
   }
   res.json({ ok: true });
+}));
+
+// ---- Phase 2: Stories ---------------------------------------------------------
+app.get("/api/stories", optionalAuth, (req, res) => {
+  const now = Date.now();
+  const stories = db.stories
+    .filter((st) => new Date(st.expiresAt).getTime() > now)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((st) => publicStory(st, req.user));
+  res.json({ stories });
+});
+
+app.post("/api/stories", requireAuth, wrap(async (req, res) => {
+  const text = clean(req.body?.text, 280);
+  const bg = clean(req.body?.bg, 200) || "linear-gradient(135deg,#0ea5a4,#155e8a)";
+  if (!text) return res.status(400).json({ error: "Story text is required" });
+  const now = new Date();
+  const storyObj = {
+    id: `s_${randomUUID()}`, authorId: req.user.id, text, bg,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 24 * 3600e3).toISOString(),
+    seenBy: [req.user.id],
+  };
+  db.stories.unshift(storyObj);
+  await persist("stories", storyObj);
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.status(201).json({ story: publicStory(storyObj, req.user) });
+}));
+
+app.post("/api/stories/:id/seen", requireAuth, wrap(async (req, res) => {
+  const storyObj = byId(db.stories, req.params.id);
+  if (!storyObj) return res.status(404).json({ error: "Story not found" });
+  storyObj.seenBy = storyObj.seenBy || [];
+  if (!storyObj.seenBy.includes(req.user.id)) {
+    storyObj.seenBy.push(req.user.id);
+    await persist("stories", storyObj);
+  }
+  res.json({ ok: true });
+}));
+
+// ---- Phase 2: Groups ------------------------------------------------------------
+app.get("/api/groups", optionalAuth, (req, res) => {
+  const groups = [...db.groups]
+    .sort((a, b) => (b.memberIds || []).length - (a.memberIds || []).length)
+    .map((g) => publicGroup(g, req.user));
+  res.json({ groups });
+});
+
+app.post("/api/groups", requireAuth, wrap(async (req, res) => {
+  const name = clean(req.body?.name, 80);
+  const description = clean(req.body?.description, 500);
+  const emoji = clean(req.body?.emoji, 8) || "💬";
+  if (!name) return res.status(400).json({ error: "Group name is required" });
+  let slug = slugify(name);
+  if (db.groups.some((g) => g.slug === slug)) {
+    let n = 2;
+    while (db.groups.some((g) => g.slug === `${slug}-${n}`)) n += 1;
+    slug = `${slug}-${n}`;
+  }
+  const track = TRACKS.includes(clean(req.body?.track, 40)) ? clean(req.body.track, 40) : (req.user.track || TRACK_WEB);
+  const level = Number.isInteger(req.body?.level) ? req.body.level : null;
+  const groupObj = {
+    id: `g_${randomUUID()}`, slug, name, description, emoji, track, level,
+    memberIds: [req.user.id], createdBy: req.user.id,
+    createdAt: new Date().toISOString(),
+  };
+  db.groups.push(groupObj);
+  await persist("groups", groupObj);
+  res.status(201).json({ group: publicGroup(groupObj, req.user) });
+}));
+
+app.get("/api/groups/:slug", optionalAuth, (req, res) => {
+  const groupObj = db.groups.find((g) => g.slug === req.params.slug);
+  if (!groupObj) return res.status(404).json({ error: "Group not found" });
+  const posts = db.posts
+    .filter((p) => p.groupSlug === groupObj.slug)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((p) => publicPost(p, req.user));
+  res.json({ group: publicGroup(groupObj, req.user), posts });
+});
+
+app.post("/api/groups/:slug/join", requireAuth, wrap(async (req, res) => {
+  const groupObj = db.groups.find((g) => g.slug === req.params.slug);
+  if (!groupObj) return res.status(404).json({ error: "Group not found" });
+  groupObj.memberIds = groupObj.memberIds || [];
+  const idx = groupObj.memberIds.indexOf(req.user.id);
+  let joined;
+  if (idx >= 0) { groupObj.memberIds.splice(idx, 1); joined = false; }
+  else { groupObj.memberIds.push(req.user.id); joined = true; }
+  await persist("groups", groupObj);
+  res.json({ joined, memberCount: groupObj.memberIds.length, group: publicGroup(groupObj, req.user) });
+}));
+
+// ---- Phase 2: Messages & study buddies -------------------------------------------
+app.get("/api/conversations", requireAuth, (req, res) => {
+  const byPartner = new Map();
+  for (const m of db.messages) {
+    if (m.fromId !== req.user.id && m.toId !== req.user.id) continue;
+    const partnerId = m.fromId === req.user.id ? m.toId : m.fromId;
+    const entry = byPartner.get(partnerId) || { partnerId, last: null, unread: 0 };
+    if (!entry.last || m.createdAt > entry.last.createdAt) entry.last = m;
+    if (m.toId === req.user.id && !m.read) entry.unread += 1;
+    byPartner.set(partnerId, entry);
+  }
+  const conversations = [...byPartner.values()]
+    .filter((e) => byId(db.users, e.partnerId))
+    .sort((a, b) => b.last.createdAt.localeCompare(a.last.createdAt))
+    .map((e) => ({
+      id: `conv_${e.partnerId}`,
+      user: miniUser(byId(db.users, e.partnerId), req.user),
+      lastMessage: e.last.text,
+      unread: e.unread,
+      updatedAt: e.last.createdAt,
+    }));
+  res.json({ conversations });
+});
+
+app.get("/api/conversations/:username", requireAuth, wrap(async (req, res) => {
+  const partner = userByUsername(req.params.username);
+  if (!partner) return res.status(404).json({ error: "User not found" });
+  const thread = db.messages
+    .filter((m) =>
+      (m.fromId === req.user.id && m.toId === partner.id) ||
+      (m.fromId === partner.id && m.toId === req.user.id))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (const m of thread) {
+    if (m.toId === req.user.id && !m.read) {
+      m.read = true;
+      await persist("messages", m);
+    }
+  }
+  res.json({
+    user: miniUser(partner, req.user),
+    messages: thread.map((m) => ({
+      id: m.id, fromMe: m.fromId === req.user.id, text: m.text, createdAt: m.createdAt,
+    })),
+  });
+}));
+
+app.post("/api/conversations/:username", requireAuth, wrap(async (req, res) => {
+  const partner = userByUsername(req.params.username);
+  if (!partner) return res.status(404).json({ error: "User not found" });
+  if (partner.id === req.user.id) return res.status(400).json({ error: "You cannot message yourself" });
+  const text = clean(req.body?.text, 1000);
+  if (!text) return res.status(400).json({ error: "Message text is required" });
+  const messageObj = {
+    id: `m_${randomUUID()}`, fromId: req.user.id, toId: partner.id, text,
+    read: false, createdAt: new Date().toISOString(),
+  };
+  db.messages.push(messageObj);
+  await persist("messages", messageObj);
+  res.status(201).json({
+    message: { id: messageObj.id, fromMe: true, text: messageObj.text, createdAt: messageObj.createdAt },
+  });
+}));
+
+app.get("/api/study-buddies", requireAuth, (req, res) => {
+  const myLevel = levelFromXp(req.user.xp);
+  const myTrack = req.user.track || TRACK_WEB;
+  const buddies = db.users
+    .filter((u) => u.id !== req.user.id && u.role !== "admin")
+    .map((u) => {
+      const level = levelFromXp(u.xp);
+      const sameTrack = (u.track || TRACK_WEB) === myTrack;
+      const levelDiff = Math.abs(level - myLevel);
+      let score = 0;
+      if (sameTrack) score += 3;
+      if (levelDiff === 0) score += 3;
+      else if (levelDiff === 1) score += 2;
+      if (u.role === "mentor") score += 2;
+      if ((req.user.following || []).includes(u.id)) score += 1;
+      let reason;
+      if (u.role === "mentor") reason = `Mentor on the ${u.track || TRACK_WEB} track — great for reviews and guidance`;
+      else if (sameTrack && levelDiff === 0) reason = `Same track and level as you (Level ${level}) — perfect pace partner`;
+      else if (sameTrack) reason = `Also learning ${myTrack}, currently Level ${level}`;
+      else if (levelDiff === 0) reason = `Same level as you (Level ${level}) on the ${u.track || TRACK_WEB} track`;
+      else reason = `Active learner on the ${u.track || TRACK_WEB} track (Level ${level})`;
+      return { user: miniUser(u, req.user), reason, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6)
+    .map(({ user, reason }) => ({ user, reason }));
+  res.json({ buddies });
+});
+
+// ---- Phase 2: Daily mission --------------------------------------------------------
+app.get("/api/mission", requireAuth, wrap(async (req, res) => {
+  const before = JSON.stringify(req.user.missions || {});
+  const mission = missionFor(req.user);
+  if (JSON.stringify(req.user.missions || {}) !== before) await persist("users", req.user);
+  res.json(mission);
+}));
+
+app.post("/api/mission/:taskId/complete", requireAuth, wrap(async (req, res) => {
+  const task = MISSION_TASKS.find((t) => t.id === req.params.taskId);
+  if (!task) return res.status(404).json({ error: "Mission task not found" });
+  const newlyDone = markMission(req.user, task.id);
+  if (newlyDone) recordActivity(req.user);
+  await persist("users", req.user);
+  res.json(missionFor(req.user));
+}));
+
+// ---- Phase 2: Spaced revision --------------------------------------------------------
+app.get("/api/revision", requireAuth, (req, res) => {
+  const now = Date.now();
+  const all = (req.user.revisions || []).filter((r) => CONCEPT_BY_SLUG.has(r.slug));
+  const due = all
+    .filter((r) => new Date(r.dueAt).getTime() <= now)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+    .map((r) => {
+      const c = CONCEPT_BY_SLUG.get(r.slug);
+      const item = revisionQuizFor(c, r.stage);
+      return {
+        slug: c.slug, title: c.title, level: c.level, track: c.track,
+        stage: r.stage, dueAt: r.dueAt,
+        // Never reveal the correct index — question + options only.
+        quiz: item ? { question: item.q, options: item.options } : null,
+      };
+    });
+  const upcoming = all
+    .filter((r) => new Date(r.dueAt).getTime() > now)
+    .sort((a, b) => a.dueAt.localeCompare(b.dueAt))
+    .map((r) => ({
+      slug: r.slug, title: CONCEPT_BY_SLUG.get(r.slug).title,
+      dueAt: r.dueAt, stage: r.stage,
+    }));
+  res.json({ due, upcoming, dueCount: due.length });
+});
+
+app.post("/api/revision/:slug/answer", requireAuth, wrap(async (req, res) => {
+  const conceptObj = CONCEPT_BY_SLUG.get(req.params.slug);
+  if (!conceptObj) return res.status(404).json({ error: "Concept not found" });
+  const revision = (req.user.revisions || []).find((r) => r.slug === conceptObj.slug);
+  if (!revision) return res.status(404).json({ error: "No revision scheduled for this concept" });
+  const item = revisionQuizFor(conceptObj, revision.stage);
+  if (!item) return res.status(400).json({ error: "This concept has no revision quiz" });
+  const answerIndex = Number(req.body?.answerIndex);
+  if (!Number.isInteger(answerIndex) || answerIndex < 0 || answerIndex >= item.options.length) {
+    return res.status(400).json({ error: "answerIndex must be a valid option index" });
+  }
+  const correct = answerIndex === item.answer;
+  const now = new Date();
+  revision.lastReviewedAt = now.toISOString();
+  let xpAwarded;
+  if (correct) {
+    xpAwarded = 15;
+    revision.stage = Math.min(REVISION_INTERVALS.length, revision.stage + 1);
+    revision.dueAt = new Date(
+      now.getTime() + REVISION_INTERVALS[revision.stage - 1] * 86400e3).toISOString();
+  } else {
+    xpAwarded = 5;
+    // Wrong: keep the stage, retry tomorrow, and file it in the notebook.
+    revision.dueAt = new Date(now.getTime() + 86400e3).toISOString();
+    const mistakeObj = {
+      id: `mk_${randomUUID()}`, userId: req.user.id,
+      conceptSlug: conceptObj.slug, conceptTitle: conceptObj.title,
+      question: item.q, chosen: item.options[answerIndex],
+      correctAnswer: item.options[item.answer], explanation: item.explain,
+      mastered: false, manual: false, createdAt: now.toISOString(),
+    };
+    db.mistakes.unshift(mistakeObj);
+    await persist("mistakes", mistakeObj);
+  }
+  req.user.xp = (req.user.xp || 0) + xpAwarded;
+  markMission(req.user, "revision");
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.json({
+    correct, explanation: item.explain, xpAwarded,
+    nextDueAt: revision.dueAt, stage: revision.stage,
+  });
+}));
+
+// ---- Phase 2: Mistake notebook ---------------------------------------------------------
+app.get("/api/mistakes", requireAuth, (req, res) => {
+  const mistakes = db.mistakes
+    .filter((m) => m.userId === req.user.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(publicMistake);
+  res.json({ mistakes });
+});
+
+app.post("/api/mistakes", requireAuth, wrap(async (req, res) => {
+  const title = clean(req.body?.title, 200);
+  const note = clean(req.body?.note, 2000);
+  const question = clean(req.body?.question, 500);
+  let mistakeObj;
+  if (title || note) {
+    // Manual note: stored as question = title, explanation = note.
+    if (!title) return res.status(400).json({ error: "Title is required for a manual note" });
+    mistakeObj = {
+      id: `mk_${randomUUID()}`, userId: req.user.id,
+      conceptSlug: clean(req.body?.conceptSlug, 80) || null,
+      conceptTitle: clean(req.body?.conceptTitle, 120) || "My note",
+      question: title, chosen: "", correctAnswer: "",
+      explanation: note, mastered: false, manual: true,
+      createdAt: new Date().toISOString(),
+    };
+  } else {
+    if (!question) return res.status(400).json({ error: "Question is required" });
+    const conceptSlug = clean(req.body?.conceptSlug, 80) || null;
+    const conceptObj = conceptSlug ? CONCEPT_BY_SLUG.get(conceptSlug) : null;
+    mistakeObj = {
+      id: `mk_${randomUUID()}`, userId: req.user.id,
+      conceptSlug,
+      conceptTitle: clean(req.body?.conceptTitle, 120) || (conceptObj ? conceptObj.title : ""),
+      question,
+      chosen: clean(req.body?.chosen, 500),
+      correctAnswer: clean(req.body?.correctAnswer, 500),
+      explanation: clean(req.body?.explanation, 2000),
+      mastered: false, manual: false,
+      createdAt: new Date().toISOString(),
+    };
+  }
+  db.mistakes.unshift(mistakeObj);
+  await persist("mistakes", mistakeObj);
+  res.status(201).json({ mistake: publicMistake(mistakeObj) });
+}));
+
+app.patch("/api/mistakes/:id", requireAuth, wrap(async (req, res) => {
+  const mistakeObj = db.mistakes.find((m) => m.id === req.params.id && m.userId === req.user.id);
+  if (!mistakeObj) return res.status(404).json({ error: "Mistake not found" });
+  if (typeof req.body?.mastered !== "boolean") {
+    return res.status(400).json({ error: "mastered must be true or false" });
+  }
+  mistakeObj.mastered = req.body.mastered;
+  await persist("mistakes", mistakeObj);
+  res.json({ mistake: publicMistake(mistakeObj) });
+}));
+
+app.delete("/api/mistakes/:id", requireAuth, wrap(async (req, res) => {
+  const idx = db.mistakes.findIndex((m) => m.id === req.params.id && m.userId === req.user.id);
+  if (idx < 0) return res.status(404).json({ error: "Mistake not found" });
+  const [removed] = db.mistakes.splice(idx, 1);
+  await removeDoc("mistakes", removed.id);
+  res.json({ ok: true });
+}));
+
+// ---- Phase 2: Comparisons ---------------------------------------------------------------
+app.get("/api/compare", optionalAuth, (_req, res) => {
+  res.json({
+    comparisons: COMPARISONS.map(({ slug, title, a, b, summary, tag }) =>
+      ({ slug, title, a, b, summary, tag })),
+  });
+});
+
+app.get("/api/compare/:slug", optionalAuth, (req, res) => {
+  const comparison = COMPARISON_BY_SLUG.get(req.params.slug);
+  if (!comparison) return res.status(404).json({ error: "Comparison not found" });
+  res.json({ comparison });
+});
+
+// ---- Phase 2: Mentors & endorsements ------------------------------------------------------
+app.get("/api/mentors", optionalAuth, (req, res) => {
+  const mentors = db.users
+    .filter((u) => u.role === "mentor")
+    .sort((a, b) => (b.xp || 0) - (a.xp || 0))
+    .map((u) => publicUser(u, req.user));
+  let myRequest = null;
+  if (req.user) {
+    const mine = db.mentorRequests
+      .filter((r) => r.userId === req.user.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    if (mine) {
+      myRequest = {
+        id: mine.id, status: mine.status,
+        message: mine.message || "", createdAt: mine.createdAt,
+      };
+    }
+  }
+  res.json({ mentors, myRequest });
+});
+
+app.post("/api/mentor/apply", requireAuth, wrap(async (req, res) => {
+  if (req.user.role === "mentor" || req.user.role === "admin") {
+    return res.status(409).json({ error: "You are already a mentor" });
+  }
+  const pending = db.mentorRequests.find(
+    (r) => r.userId === req.user.id && r.status === "pending");
+  if (pending) return res.status(409).json({ error: "You already have a pending mentor application" });
+  const message = clean(req.body?.message, 1000);
+  if (!message) return res.status(400).json({ error: "Tell us why you want to mentor" });
+  const request = {
+    id: `mr_${randomUUID()}`, userId: req.user.id, message,
+    status: "pending", createdAt: new Date().toISOString(),
+  };
+  db.mentorRequests.unshift(request);
+  await persist("mentorRequests", request);
+  for (const admin of db.users.filter((u) => u.role === "admin")) {
+    await notify(admin.id, req.user, "mentor", `${req.user.name} applied to become a mentor`);
+  }
+  res.status(201).json({
+    request: { id: request.id, status: request.status, message: request.message, createdAt: request.createdAt },
+  });
+}));
+
+app.get("/api/admin/mentor-requests", requireAuth, requireAdmin, (req, res) => {
+  const requests = [...db.mentorRequests]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((r) => publicMentorRequest(r, req.user));
+  res.json({ requests });
+});
+
+app.post("/api/admin/mentor-requests/:id/approve", requireAuth, requireAdmin, wrap(async (req, res) => {
+  const request = byId(db.mentorRequests, req.params.id);
+  if (!request) return res.status(404).json({ error: "Mentor request not found" });
+  const target = byId(db.users, request.userId);
+  if (!target) return res.status(404).json({ error: "Applicant not found" });
+  if (request.status !== "approved") {
+    request.status = "approved";
+    target.role = "mentor";
+    await persist("mentorRequests", request);
+    await persist("users", target);
+    await notify(target.id, req.user, "mentor",
+      "Your mentor application was approved — welcome to the mentor team! 🎉");
+  }
+  res.json({ ok: true, request: publicMentorRequest(request, req.user) });
+}));
+
+app.post("/api/admin/mentor-requests/:id/reject", requireAuth, requireAdmin, wrap(async (req, res) => {
+  const request = byId(db.mentorRequests, req.params.id);
+  if (!request) return res.status(404).json({ error: "Mentor request not found" });
+  request.status = "rejected";
+  await persist("mentorRequests", request);
+  await notify(request.userId, req.user, "mentor",
+    "Your mentor application was not approved this time — keep building and apply again");
+  res.json({ ok: true, request: publicMentorRequest(request, req.user) });
+}));
+
+app.post("/api/users/:username/endorse", requireAuth, wrap(async (req, res) => {
+  if (req.user.role !== "mentor") {
+    return res.status(403).json({ error: "Only mentors can endorse learners" });
+  }
+  const target = userByUsername(req.params.username);
+  if (!target) return res.status(404).json({ error: "User not found" });
+  if (target.id === req.user.id) return res.status(400).json({ error: "You cannot endorse yourself" });
+  const text = clean(req.body?.text, 600);
+  if (!text) return res.status(400).json({ error: "Endorsement text is required" });
+  const endorsementObj = {
+    id: `e_${randomUUID()}`, mentorId: req.user.id,
+    mentorName: req.user.name, mentorUsername: req.user.username,
+    text, createdAt: new Date().toISOString(),
+  };
+  target.endorsements = target.endorsements || [];
+  target.endorsements.unshift(endorsementObj);
+  await persist("users", target);
+  await notify(target.id, req.user, "mentor", `${req.user.name} endorsed you on your profile`);
+  res.status(201).json({ endorsement: endorsementObj, endorsements: target.endorsements });
+}));
+
+// ---- Phase 2: Challenge ---------------------------------------------------------------------
+app.get("/api/challenge", requireAuth, (req, res) => {
+  res.json({ challenge: challengePayload(req.user) });
+});
+
+app.post("/api/challenge/join", requireAuth, wrap(async (req, res) => {
+  req.user.challengeJoined = !req.user.challengeJoined;
+  await persist("users", req.user);
+  const challenge = challengePayload(req.user);
+  res.json({ joined: challenge.joined, participants: challenge.participants, challenge });
 }));
 
 // ---- Admin ----------------------------------------------------------------------

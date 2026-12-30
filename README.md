@@ -1,9 +1,15 @@
 # Kovimera — Server
 
-Phase 1 API for **Kovimera** (*LEARN · PROVE · RISE*). The entire backend is
+Phase 2 API for **Kovimera** (*LEARN · PROVE · RISE*). The entire backend is
 one JavaScript file: [`index.js`](./index.js) (Express, ESM, no TypeScript,
 no split files). Product name/tagline live in the `CONFIG` object at the top
 of that file, so renaming is a one-place change.
+
+Phase 2 adds stories, groups, messages + study buddies, a daily mission,
+spaced revision, a mistake notebook, "X vs Y" comparisons, Full-Stack Web
+Level 4, a second track (**Python & Data** Level 0), mentors with
+endorsements, a weekly challenge, and a profile activity graph — on top of
+all Phase 1 behaviour, which is preserved.
 
 ## Run it
 
@@ -14,13 +20,14 @@ npm run dev     # node --watch index.js
 ```
 
 Default port: `5000` (override with `PORT`). Health check:
-`GET http://localhost:5000/api/health`
+`GET http://localhost:5000/api/health` → includes `"phase": 2`.
 
 ## Demo mode (keyless, default)
 
 With **no `MONGODB_URI`** set, the server runs in DEMO MODE: full in-memory
-seed data (users, posts, comments, notifications, 24-concept curriculum),
-reset on restart. The console prints DEMO MODE clearly on boot.
+seed data (users, posts, comments, notifications, stories, groups, messages,
+mistakes, mentor requests, 36-concept curriculum across two tracks), reset on
+restart. The console prints DEMO MODE clearly on boot.
 
 Demo accounts:
 
@@ -29,15 +36,23 @@ Demo accounts:
 | Learner | `demo@kovimera.app`  | `demo1234` |
 | Admin   | `admin@kovimera.app` | `admin1234` |
 
-`POST /api/auth/demo` logs straight into the demo learner (Maya Chen).
+`POST /api/auth/demo` logs straight into the demo learner (Maya Chen). The
+demo account is seeded so every Phase 2 page has content immediately: fresh
+stories, group memberships, conversations with unread messages, 3 due
+revisions, 3 mistakes, 2 mentor endorsements, and an 84-day activity history.
+Seed mentors are `sofia@kovimera.app` / `sofia1234` and
+`david@kovimera.app` / `david1234`; a pending mentor application from Priya
+is waiting in the admin queue.
 
 ## MongoDB mode
 
 Set `MONGODB_URI` (see `.env.example`) and the same code persists to MongoDB
 via the native `mongodb` driver. Collections (`users`, `posts`, `comments`,
-`notifications`) mirror the in-memory shapes; an empty database is seeded
-with the same demo content on first boot. Routes behave identically in both
-modes.
+`notifications`, `stories`, `groups`, `messages`, `mistakes`,
+`mentorRequests`) mirror the in-memory shapes; an empty database is seeded
+with the same demo content on first boot, and an existing Phase 1 database
+is upgraded in place (new collections seeded, user fields backfilled).
+Routes behave identically in both modes.
 
 Environment variables (all optional):
 
@@ -50,17 +65,59 @@ Environment variables (all optional):
 
 ## API summary
 
+Phase 1:
+
 Auth: `POST /api/auth/register|login|demo`, `GET /api/auth/me`
-Users: `PATCH /api/users/me`, `GET /api/users/:username`,
-`POST /api/users/:username/follow`
-Feed/posts: `GET /api/feed`, `POST /api/posts`, `GET /api/posts/:id`,
-`POST /api/posts/:id/react|save`, `GET|POST /api/posts/:id/comments`
-Curriculum: `GET /api/concepts`, `GET /api/concepts/:slug`,
-`POST /api/concepts/:slug/complete`
-Explore: `GET /api/explore?q=&topic=`
-Notifications: `GET /api/notifications`, `POST /api/notifications/read`
+(register accepts an optional `track`: `"Full-Stack Web"` or `"Python & Data"`)
+Users: `PATCH /api/users/me`, `GET /api/users/:username` (now includes
+`user.activity` — last 84 days — plus top-level `endorsements` and a
+`following` boolean), `POST /api/users/:username/follow`
+Feed/posts: `GET /api/feed`, `POST /api/posts` (accepts optional
+`groupSlug`; posting auto-joins the group, post gains `group: {slug, name} | null`),
+`GET /api/posts/:id`, `POST /api/posts/:id/react|save`,
+`GET|POST /api/posts/:id/comments`
+Curriculum: `GET /api/concepts` (`levels` = Full-Stack Web 0–4 as before,
+plus `tracks` grouped by track and a flat `concepts` list; every concept has
+`track`, `level`, `status`; unlock is sequential **per track**),
+`GET /api/concepts/:slug`, `POST /api/concepts/:slug/complete` (also
+schedules spaced revision + completes today's lesson mission)
+Explore: `GET /api/explore?q=&topic=` (now also returns `comparisons` and a
+full `challenge` payload)
+Notifications: `GET /api/notifications` (generates a once-a-day
+revision-due notification when reviews are waiting),
+`POST /api/notifications/read`
 Admin: `DELETE /api/admin/posts/:id`, `PATCH /api/admin/users/:id/role`
+
+Phase 2:
+
+Stories: `GET /api/stories` (unexpired <24h, newest first),
+`POST /api/stories {text, bg}`, `POST /api/stories/:id/seen`
+Groups: `GET /api/groups`, `POST /api/groups {name, description, emoji}`,
+`GET /api/groups/:slug` (group + posts), `POST /api/groups/:slug/join` (toggle)
+Messages: `GET /api/conversations`, `GET /api/conversations/:username`
+(marks read), `POST /api/conversations/:username {text}`,
+`GET /api/study-buddies`
+Daily mission: `GET /api/mission`, `POST /api/mission/:taskId/complete`
+(tasks: lesson 30xp, revision 20xp, community 15xp, explore 10xp; lesson /
+revision / community auto-complete from real actions; XP awarded once)
+Spaced revision: `GET /api/revision` (due + upcoming; correct index never
+revealed), `POST /api/revision/:slug/answer {answerIndex}` (correct advances
+stage 1→2→3→4 at +1/+3/+7/+30 days; wrong retries tomorrow and files a
+mistake)
+Mistake notebook: `GET /api/mistakes`,
+`POST /api/mistakes` (quiz mistake `{conceptSlug, question, chosen,
+correctAnswer, explanation}` or manual note `{title, note}`),
+`PATCH /api/mistakes/:id {mastered}`, `DELETE /api/mistakes/:id`
+Compare: `GET /api/compare`, `GET /api/compare/:slug` (React vs Next.js,
+SQL vs NoSQL, REST vs GraphQL, JavaScript vs Python)
+Mentors: `GET /api/mentors` (mentors + `myRequest`),
+`POST /api/mentor/apply {message}` (409 if already mentor/pending),
+`GET /api/admin/mentor-requests`,
+`POST /api/admin/mentor-requests/:id/approve` (also `/reject`),
+`POST /api/users/:username/endorse {text}` (mentor-only)
+Challenge: `GET /api/challenge`, `POST /api/challenge/join` (toggle)
 
 Errors are always JSON: `{ "error": "..." }` with a sensible status code.
 Passwords are bcrypt-hashed; protected routes expect
-`Authorization: Bearer <token>`.
+`Authorization: Bearer <token>`. User/post payloads include `role` and a
+`following` boolean for the signed-in viewer where relevant.
