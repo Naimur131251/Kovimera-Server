@@ -23,7 +23,7 @@ import cors from "cors";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
-import { randomUUID, createHmac } from "node:crypto";
+import { randomUUID, createHmac, randomBytes, createHash } from "node:crypto";
 
 dotenv.config();
 
@@ -3007,6 +3007,10 @@ function seedData() {
     techProjects: JSON.parse(JSON.stringify(HTML_SEED_PROJECTS)),
     techProjectSubmissions: [], techDoubts: [],
     techExamAttempts: [], auditLog: [],
+    // Review 2: mentor session bookings (start empty; mentors use the
+    // default Mon-Fri 18:00-21:00 Asia/Dhaka availability until they set
+    // their own via PUT /api/mentors/me/availability).
+    bookings: [],
   };
 }
 
@@ -3020,7 +3024,7 @@ const COLLECTIONS = ["users", "posts", "comments", "notifications",
   "reels", "reelComments", "liveSessions", "liveMessages", "mentorChats",
   "interviewSessions", "assessments", "certificates",
   "techTracks", "techTopics", "techProjects", "techProjectSubmissions",
-  "techDoubts", "techExamAttempts", "auditLog"];
+  "techDoubts", "techExamAttempts", "auditLog", "bookings"];
 let db = Object.fromEntries(COLLECTIONS.map((name) => [name, []]));
 let mongoCollections = null;
 
@@ -3357,6 +3361,26 @@ async function notify(userId, actor, type, text) {
   };
   db.notifications.unshift(n);
   await persist("notifications", n);
+}
+
+// Review 2: staff = admin or moderator (post/comment moderation).
+const isStaff = (u) => Boolean(u) && ["admin", "moderator"].includes(u.role);
+
+// Review 2: delete a post with its comments and every saved reference.
+// Shared by DELETE /api/posts/:id (owner/staff) and the admin route.
+async function deletePostCascade(post) {
+  const removedComments = db.comments.filter((c) => c.postId === post.id);
+  db.posts = db.posts.filter((p) => p.id !== post.id);
+  db.comments = db.comments.filter((c) => c.postId !== post.id);
+  for (const u of db.users) {
+    if ((u.savedPostIds || []).includes(post.id)) {
+      u.savedPostIds = u.savedPostIds.filter((id) => id !== post.id);
+      await persist("users", u);
+    }
+  }
+  await removeDoc("posts", post.id);
+  for (const c of removedComments) await removeDoc("comments", c.id);
+  return removedComments.length;
 }
 
 const signToken = (u, sid = null) =>
@@ -4533,6 +4557,59 @@ app.post("/api/auth/demo", authRateLimit, wrap(async (req, res) => {
   await issueAuth(req, res, user);
 }));
 
+// ---- Password reset (Review 2) ------------------------------------------------
+// No SMTP is configured yet, so there is no email delivery: the raw token is
+// returned as demoResetToken ONLY in demo mode (no MONGODB_URI) or when
+// EXPOSE_RESET_TOKEN=true is set explicitly (local testing). In a real
+// deploy (Mongo + production) the token is never exposed in the response —
+// wire an email provider here and send the reset link instead. Only the
+// SHA-256 hash + 1h expiry are stored on the user, never the raw token.
+const hashResetToken = (token) => createHash("sha256").update(token).digest("hex");
+const exposeResetToken = () =>
+  process.env.EXPOSE_RESET_TOKEN === "true" || !MONGODB_URI;
+
+app.post("/api/auth/forgot-password", authRateLimit, wrap(async (req, res) => {
+  const email = clean(req.body?.email, 120).toLowerCase();
+  const user = email ? db.users.find((u) => u.email === email) : null;
+  let demoResetToken;
+  if (user) {
+    const token = randomBytes(32).toString("hex");
+    user.passwordResetTokenHash = hashResetToken(token);
+    user.passwordResetExpiresAt = new Date(Date.now() + 3600e3).toISOString();
+    await persist("users", user);
+    if (exposeResetToken()) demoResetToken = token;
+  }
+  // Always the same generic 200 — never reveal whether the email exists.
+  res.json({
+    ok: true,
+    message: "If an account exists for that email, a password reset link has been sent.",
+    ...(demoResetToken ? { demoResetToken } : {}),
+  });
+}));
+
+app.post("/api/auth/reset-password", authRateLimit, wrap(async (req, res) => {
+  const token = clean(req.body?.token, 200);
+  const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+  if (!token) return res.status(400).json({ error: "Reset token is required" });
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: "Password must be at least 6 characters" });
+  }
+  const tokenHash = hashResetToken(token);
+  const user = db.users.find((u) => u.passwordResetTokenHash === tokenHash);
+  if (!user || !user.passwordResetExpiresAt ||
+      new Date(user.passwordResetExpiresAt).getTime() <= Date.now()) {
+    return res.status(400).json({
+      error: "This reset link is invalid or has expired. Request a new one.",
+    });
+  }
+  user.passwordHash = await bcrypt.hash(newPassword, 10);
+  delete user.passwordResetTokenHash;
+  delete user.passwordResetExpiresAt;
+  user.sessions = []; // revoke every device session after a reset
+  await persist("users", user);
+  res.json({ ok: true, message: "Password updated. Please log in with your new password." });
+}));
+
 app.get("/api/auth/me", requireAuth, (req, res) => {
   res.json({ user: publicUser(req.user) });
 });
@@ -4761,6 +4838,37 @@ app.post("/api/posts/:id/comments", requireAuth, wrap(async (req, res) => {
   recordActivity(req.user);
   await persist("users", req.user);
   res.status(201).json({ comment: publicComment(comment, req.user) });
+}));
+
+// Review 2: owner or staff (admin/moderator) can delete a post; its
+// comments and saved references go with it.
+app.delete("/api/posts/:id", requireAuth, wrap(async (req, res) => {
+  const post = byId(db.posts, req.params.id);
+  if (!post) return res.status(404).json({ error: "Post not found" });
+  if (post.authorId !== req.user.id && !isStaff(req.user)) {
+    return res.status(403).json({ error: "You can only delete your own post" });
+  }
+  const deletedComments = await deletePostCascade(post);
+  res.json({ ok: true, deletedComments });
+}));
+
+// Review 2: comment owner, post owner, or staff can delete a comment.
+app.delete("/api/posts/:id/comments/:commentId", requireAuth, wrap(async (req, res) => {
+  const post = byId(db.posts, req.params.id);
+  if (!post) return res.status(404).json({ error: "Post not found" });
+  const comment = db.comments.find(
+    (c) => c.id === req.params.commentId && c.postId === post.id);
+  if (!comment) return res.status(404).json({ error: "Comment not found" });
+  if (comment.authorId !== req.user.id && post.authorId !== req.user.id &&
+      !isStaff(req.user)) {
+    return res.status(403).json({ error: "You cannot delete this comment" });
+  }
+  db.comments = db.comments.filter((c) => c.id !== comment.id);
+  await removeDoc("comments", comment.id);
+  res.json({
+    ok: true,
+    commentCount: db.comments.filter((c) => c.postId === post.id).length,
+  });
 }));
 
 // ---- Concepts / curriculum ----------------------------------------------------
@@ -5024,7 +5132,7 @@ app.get("/api/conversations", requireAuth, (req, res) => {
     const partnerId = m.fromId === req.user.id ? m.toId : m.fromId;
     const entry = byPartner.get(partnerId) || { partnerId, last: null, unread: 0 };
     if (!entry.last || m.createdAt > entry.last.createdAt) entry.last = m;
-    if (m.toId === req.user.id && !m.read) entry.unread += 1;
+    if (m.toId === req.user.id && !m.read && !m.deleted) entry.unread += 1;
     byPartner.set(partnerId, entry);
   }
   const conversations = [...byPartner.values()]
@@ -5033,7 +5141,8 @@ app.get("/api/conversations", requireAuth, (req, res) => {
     .map((e) => ({
       id: `conv_${e.partnerId}`,
       user: miniUser(byId(db.users, e.partnerId), req.user),
-      lastMessage: e.last.text,
+      lastMessage: e.last.deleted ? "Message deleted" : e.last.text,
+      lastMessageDeleted: Boolean(e.last.deleted),
       unread: e.unread,
       updatedAt: e.last.createdAt,
     }));
@@ -5057,7 +5166,10 @@ app.get("/api/conversations/:username", requireAuth, wrap(async (req, res) => {
   res.json({
     user: miniUser(partner, req.user),
     messages: thread.map((m) => ({
-      id: m.id, fromMe: m.fromId === req.user.id, text: m.text, createdAt: m.createdAt,
+      id: m.id, fromMe: m.fromId === req.user.id,
+      // Unsent messages stay as a tombstone so both sides see the removal.
+      text: m.deleted ? "" : m.text, deleted: Boolean(m.deleted),
+      createdAt: m.createdAt,
     })),
   });
 }));
@@ -5075,9 +5187,40 @@ app.post("/api/conversations/:username", requireAuth, wrap(async (req, res) => {
   db.messages.push(messageObj);
   await persist("messages", messageObj);
   res.status(201).json({
-    message: { id: messageObj.id, fromMe: true, text: messageObj.text, createdAt: messageObj.createdAt },
+    message: {
+      id: messageObj.id, fromMe: true, text: messageObj.text,
+      deleted: false, createdAt: messageObj.createdAt,
+    },
   });
 }));
+
+// Review 2: unsend your own message. It is marked deleted and its text is
+// cleared (tombstone), so the other user sees a removed state, not a gap.
+app.delete("/api/conversations/:username/messages/:messageId",
+  requireAuth, wrap(async (req, res) => {
+    const partner = userByUsername(req.params.username);
+    if (!partner) return res.status(404).json({ error: "User not found" });
+    const messageObj = db.messages.find((m) => m.id === req.params.messageId &&
+      ((m.fromId === req.user.id && m.toId === partner.id) ||
+       (m.fromId === partner.id && m.toId === req.user.id)));
+    if (!messageObj) return res.status(404).json({ error: "Message not found" });
+    if (messageObj.fromId !== req.user.id) {
+      return res.status(403).json({ error: "You can only unsend your own message" });
+    }
+    if (!messageObj.deleted) {
+      messageObj.deleted = true;
+      messageObj.text = "";
+      messageObj.deletedAt = new Date().toISOString();
+      await persist("messages", messageObj);
+    }
+    res.json({
+      ok: true,
+      message: {
+        id: messageObj.id, fromMe: true, text: "", deleted: true,
+        createdAt: messageObj.createdAt,
+      },
+    });
+  }));
 
 app.get("/api/study-buddies", requireAuth, (req, res) => {
   const myLevel = levelFromXp(req.user.xp);
@@ -5274,6 +5417,215 @@ app.get("/api/compare/:slug", optionalAuth, (req, res) => {
   if (!comparison) return res.status(404).json({ error: "Comparison not found" });
   res.json({ comparison });
 });
+
+// ---- Review 2: Mentor booking -------------------------------------------------------
+// Availability windows live on the mentor user as
+//   availability: [{ weekday: 0-6 (Sun-Sat), startHour, endHour }]
+// in Asia/Dhaka time. Absent field = default Mon-Fri 18:00-21:00; an
+// explicit [] means the mentor is unavailable. Slots are 60 minutes,
+// starting on the hour. Bangladesh stays on UTC+6 year-round (no DST),
+// so Dhaka wall time converts with a fixed offset.
+const DHAKA_OFFSET_MS = 6 * 3600e3;
+const DEFAULT_AVAILABILITY = [1, 2, 3, 4, 5].map((weekday) => ({
+  weekday, startHour: 18, endHour: 21,
+}));
+const isMentorUser = (u) => Boolean(u) && ["mentor", "admin"].includes(u.role);
+function normalizeAvailability(value) {
+  if (!Array.isArray(value)) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") return null;
+    const weekday = Number(entry.weekday);
+    const startHour = Number(entry.startHour);
+    const endHour = Number(entry.endHour);
+    if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6 ||
+        !Number.isInteger(startHour) || startHour < 0 || startHour > 23 ||
+        !Number.isInteger(endHour) || endHour < 1 || endHour > 24 ||
+        endHour <= startHour) return null;
+    out.push({ weekday, startHour, endHour });
+  }
+  const seen = new Set();
+  return out
+    .filter((e) => {
+      const key = `${e.weekday}:${e.startHour}:${e.endHour}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => a.weekday - b.weekday || a.startHour - b.startHour);
+}
+function availabilityFor(mentor) {
+  const configured = normalizeAvailability(mentor?.availability);
+  return configured === null ? DEFAULT_AVAILABILITY : configured;
+}
+function mentorSlots(mentor, days) {
+  const windows = availabilityFor(mentor);
+  const now = Date.now();
+  const confirmed = (db.bookings || []).filter(
+    (b) => b.mentorId === mentor.id && b.status === "confirmed");
+  const slots = [];
+  const dhakaToday = new Date(now + DHAKA_OFFSET_MS);
+  for (let offset = 0; offset < days; offset += 1) {
+    const day = new Date(Date.UTC(
+      dhakaToday.getUTCFullYear(), dhakaToday.getUTCMonth(),
+      dhakaToday.getUTCDate() + offset));
+    const weekday = day.getUTCDay();
+    for (const w of windows.filter((x) => x.weekday === weekday)) {
+      for (let hour = w.startHour; hour < w.endHour; hour += 1) {
+        const startMs = Date.UTC(
+          day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hour) -
+          DHAKA_OFFSET_MS;
+        const endMs = startMs + 3600e3;
+        if (startMs <= now) continue; // past slots are excluded
+        const booked = confirmed.some((b) =>
+          new Date(b.start).getTime() < endMs &&
+          startMs < new Date(b.end).getTime());
+        if (booked) continue; // already-booked slots are excluded
+        slots.push({
+          start: new Date(startMs).toISOString(),
+          end: new Date(endMs).toISOString(),
+          available: true,
+        });
+      }
+    }
+  }
+  return slots.sort((a, b) => a.start.localeCompare(b.start));
+}
+function publicBooking(booking, viewer = null) {
+  const mentor = byId(db.users, booking.mentorId);
+  const learner = byId(db.users, booking.learnerId);
+  return {
+    id: booking.id,
+    mentor: authorSummary(mentor, viewer),
+    learner: authorSummary(learner, viewer),
+    mentorUsername: mentor ? mentor.username : "",
+    learnerUsername: learner ? learner.username : "",
+    start: booking.start, end: booking.end,
+    topic: booking.topic || "", status: booking.status,
+    role: viewer
+      ? (viewer.id === booking.mentorId ? "mentor"
+        : viewer.id === booking.learnerId ? "learner" : null)
+      : null,
+    createdAt: booking.createdAt,
+    cancelledAt: booking.cancelledAt || null,
+  };
+}
+const bookingWhen = (iso) => new Date(iso).toLocaleString("en-GB", {
+  timeZone: "Asia/Dhaka", weekday: "short", day: "numeric", month: "short",
+  hour: "numeric", minute: "2-digit", hour12: true,
+});
+
+app.get("/api/mentors/:username/availability", optionalAuth, (req, res) => {
+  const mentor = userByUsername(req.params.username);
+  if (!mentor || !isMentorUser(mentor)) {
+    return res.status(404).json({ error: "Mentor not found" });
+  }
+  const rawDays = Number(req.query.days);
+  const days = Number.isInteger(rawDays) && rawDays > 0
+    ? Math.min(30, rawDays) : 7;
+  res.json({
+    mentor: authorSummary(mentor, req.user),
+    timezone: "Asia/Dhaka", slotMinutes: 60, days,
+    availability: availabilityFor(mentor),
+    slots: mentorSlots(mentor, days),
+  });
+});
+
+app.put("/api/mentors/me/availability", requireAuth, wrap(async (req, res) => {
+  if (!isMentorUser(req.user)) {
+    return res.status(403).json({ error: "Only mentors can set availability" });
+  }
+  const raw = req.body?.availability ?? req.body?.slots;
+  const availability = normalizeAvailability(raw);
+  if (availability === null) {
+    return res.status(400).json({
+      error: "availability must be a list of { weekday (0-6), startHour, endHour } with endHour after startHour",
+    });
+  }
+  req.user.availability = availability;
+  await persist("users", req.user);
+  res.json({ ok: true, availability, timezone: "Asia/Dhaka" });
+}));
+
+app.post("/api/bookings", requireAuth, wrap(async (req, res) => {
+  const mentorUsername = clean(
+    req.body?.mentorUsername ?? req.body?.username, 24).toLowerCase();
+  const mentor = mentorUsername
+    ? userByUsername(mentorUsername)
+    : byId(db.users, clean(req.body?.mentorId, 80));
+  if (!mentor) return res.status(404).json({ error: "Mentor not found" });
+  if (!isMentorUser(mentor)) {
+    return res.status(400).json({ error: "That user is not a mentor" });
+  }
+  if (mentor.id === req.user.id) {
+    return res.status(400).json({ error: "You cannot book a session with yourself" });
+  }
+  const start = new Date(req.body?.start ?? req.body?.startsAt ?? "");
+  if (Number.isNaN(start.getTime())) {
+    return res.status(400).json({ error: "start must be a valid date/time" });
+  }
+  if (start.getTime() <= Date.now()) {
+    return res.status(400).json({ error: "Please pick a time in the future" });
+  }
+  const end = new Date(start.getTime() + 3600e3);
+  db.bookings = db.bookings || [];
+  const conflict = db.bookings.some((b) =>
+    b.mentorId === mentor.id && b.status === "confirmed" &&
+    new Date(b.start).getTime() < end.getTime() &&
+    start.getTime() < new Date(b.end).getTime());
+  if (conflict) {
+    return res.status(409).json({
+      error: "That time is already booked — please pick another slot",
+    });
+  }
+  const booking = {
+    id: `bk_${randomUUID()}`,
+    mentorId: mentor.id, learnerId: req.user.id,
+    start: start.toISOString(), end: end.toISOString(),
+    topic: clean(req.body?.topic, 200), status: "confirmed",
+    createdAt: new Date().toISOString(), cancelledAt: null, cancelledBy: null,
+  };
+  db.bookings.unshift(booking);
+  await persist("bookings", booking);
+  const when = bookingWhen(booking.start);
+  await notify(mentor.id, req.user, "booking",
+    `${req.user.name} booked a mentor session with you on ${when} (Dhaka time)`);
+  await notify(req.user.id, mentor, "booking",
+    `Your mentor session with ${mentor.name} is booked for ${when} (Dhaka time)`);
+  res.status(201).json({ booking: publicBooking(booking, req.user) });
+}));
+
+app.get("/api/bookings/me", requireAuth, (req, res) => {
+  const bookings = (db.bookings || [])
+    .filter((b) => b.learnerId === req.user.id || b.mentorId === req.user.id)
+    .sort((a, b) => a.start.localeCompare(b.start))
+    .map((b) => publicBooking(b, req.user));
+  res.json({ bookings });
+});
+
+app.post("/api/bookings/:id/cancel", requireAuth, wrap(async (req, res) => {
+  const booking = (db.bookings || []).find((b) => b.id === req.params.id);
+  if (!booking) return res.status(404).json({ error: "Booking not found" });
+  if (booking.learnerId !== req.user.id && booking.mentorId !== req.user.id) {
+    return res.status(403).json({ error: "You cannot cancel this booking" });
+  }
+  if (booking.status === "cancelled") {
+    return res.status(409).json({ error: "This booking is already cancelled" });
+  }
+  booking.status = "cancelled";
+  booking.cancelledAt = new Date().toISOString();
+  booking.cancelledBy = req.user.id;
+  await persist("bookings", booking);
+  const otherId = booking.learnerId === req.user.id
+    ? booking.mentorId : booking.learnerId;
+  const other = byId(db.users, otherId);
+  const when = bookingWhen(booking.start);
+  await notify(otherId, req.user, "booking",
+    `${req.user.name} cancelled the mentor session on ${when} (Dhaka time)`);
+  await notify(req.user.id, other, "booking",
+    `You cancelled the mentor session on ${when} (Dhaka time)`);
+  res.json({ ok: true, booking: publicBooking(booking, req.user) });
+}));
 
 // ---- Phase 2: Mentors & endorsements ------------------------------------------------------
 app.get("/api/mentors", optionalAuth, (req, res) => {
@@ -5763,21 +6115,38 @@ app.post("/api/mentor/chats/:id/reveal", requireAuth, wrap(async (req, res) => {
 
 // ---- Phase 3: Interview practice --------------------------------------------------------
 app.get("/api/interview/meta", requireAuth, (_req, res) => {
+  // Per-topic availability so the client can cap its count picker honestly:
+  // each topic holds only a handful of questions, fewer per level.
+  const topicCounts = INTERVIEW_TOPICS.map((topic) => {
+    const inTopic = INTERVIEW_QUESTIONS.filter((q) => q.topic === topic);
+    return {
+      topic, count: inTopic.length, available: inTopic.length,
+      levels: Object.fromEntries([1, 2, 3, 4].map((level) => [
+        level, inTopic.filter((q) => q.level === level).length,
+      ])),
+    };
+  });
   res.json({
     topics: INTERVIEW_TOPICS,
     levels: [1, 2, 3, 4],
     totalQuestions: INTERVIEW_QUESTIONS.length,
+    topicCounts,
   });
 });
 
 app.post("/api/interview/sessions", requireAuth, wrap(async (req, res) => {
-  const topic = clean(req.body?.topic, 60) || null;
+  let topic = clean(req.body?.topic, 60) || null;
+  if (topic && ["mixed", "all"].includes(topic.toLowerCase())) topic = null;
   if (topic && !INTERVIEW_TOPICS.includes(topic)) {
     return res.status(400).json({ error: "Unknown interview topic" });
   }
   let level = null;
   if (req.body?.level !== undefined && req.body.level !== null && req.body.level !== "") {
-    level = Number(req.body.level);
+    const levelLabels = { beginner: 1, intermediate: 2, advanced: 3, expert: 4 };
+    level = typeof req.body.level === "string" &&
+        levelLabels[req.body.level.trim().toLowerCase()]
+      ? levelLabels[req.body.level.trim().toLowerCase()]
+      : Number(req.body.level);
     if (!Number.isInteger(level) || level < 1 || level > 4) {
       return res.status(400).json({ error: "level must be between 1 and 4" });
     }
@@ -5789,22 +6158,47 @@ app.post("/api/interview/sessions", requireAuth, wrap(async (req, res) => {
       return res.status(400).json({ error: "count must be between 1 and 20" });
     }
   }
-  const pool = INTERVIEW_QUESTIONS.filter((q) =>
+  // Exact-count guarantee: a topic+level pool can hold as few as 1-2
+  // questions, far below a requested count of 8-10. Build a prioritised
+  // pool — exact topic+level first, then the same topic at nearby levels,
+  // then other topics at the chosen level, then the rest — and slice the
+  // requested count from it, so the session always has exactly `count`
+  // questions (count is capped at 20, the bank holds more).
+  const exactPool = INTERVIEW_QUESTIONS.filter((q) =>
     (!topic || q.topic === topic) && (!level || q.level === level));
+  const tier = (q) => {
+    if ((!topic || q.topic === topic) && (!level || q.level === level)) return 0;
+    if (topic && q.topic === topic) return 1;
+    if (level && q.level === level) return 2;
+    return 3;
+  };
+  const pool = [0, 1, 2, 3].flatMap((t) => shuffle(
+    INTERVIEW_QUESTIONS.filter((q) => tier(q) === t)
+      .sort((a, b) => Math.abs((a.level || 0) - (level || a.level)) -
+        Math.abs((b.level || 0) - (level || b.level)))));
   if (!pool.length) {
     return res.status(400).json({ error: "No interview questions match that topic and level" });
   }
+  const availableCount = topic
+    ? INTERVIEW_QUESTIONS.filter((q) => q.topic === topic).length
+    : INTERVIEW_QUESTIONS.length;
   const session = {
     id: `is_${randomUUID()}`, userId: req.user.id,
     topic: topic || "Mixed", level,
     status: "in-progress",
-    questionIds: shuffle(pool).slice(0, Math.min(count, pool.length)).map((q) => q.id),
+    questionIds: pool.slice(0, count).map((q) => q.id),
     answers: [], score: null,
     createdAt: new Date().toISOString(), completedAt: null,
   };
   db.interviewSessions.unshift(session);
   await persist("interviewSessions", session);
-  res.status(201).json({ session: interviewSessionPayload(session) });
+  res.status(201).json({
+    session: interviewSessionPayload(session),
+    requestedCount: count,
+    returnedCount: session.questionIds.length,
+    availableCount,
+    exactMatchCount: exactPool.length,
+  });
 }));
 
 app.get("/api/interview/sessions/:id", requireAuth, (req, res) => {
@@ -5971,11 +6365,13 @@ app.post("/api/assessments/attempts/:id/submit", requireAuth, wrap(async (req, r
   const projectGithubUrl = clean(req.body?.projectGithubUrl, 500);
   const explain = clean(req.body?.explain, 3000);
   if (!projectTitle) return res.status(400).json({ error: "Project title is required" });
-  if (!isHttpUrl(projectLiveUrl)) {
-    return res.status(400).json({ error: "projectLiveUrl must be a valid http(s) URL" });
+  // Project links are truly optional: empty is fine, a filled-in link must
+  // be a real http(s) URL.
+  if (projectLiveUrl && !isHttpUrl(projectLiveUrl)) {
+    return res.status(400).json({ error: "Enter a valid link, or leave it empty." });
   }
-  if (!isHttpUrl(projectGithubUrl)) {
-    return res.status(400).json({ error: "projectGithubUrl must be a valid http(s) URL" });
+  if (projectGithubUrl && !isHttpUrl(projectGithubUrl)) {
+    return res.status(400).json({ error: "Enter a valid link, or leave it empty." });
   }
   if (explain.length < 80) {
     return res.status(400).json({ error: "Explain your project in at least 80 characters" });
@@ -6251,13 +6647,9 @@ app.post("/api/admin/push/reminders", requireAuth, requireAdmin, wrap(async (_re
 
 // ---- Admin ----------------------------------------------------------------------
 app.delete("/api/admin/posts/:id", requireAuth, requireAdmin, wrap(async (req, res) => {
-  const idx = db.posts.findIndex((p) => p.id === req.params.id);
-  if (idx < 0) return res.status(404).json({ error: "Post not found" });
-  const [removed] = db.posts.splice(idx, 1);
-  const removedComments = db.comments.filter((c) => c.postId === removed.id);
-  db.comments = db.comments.filter((c) => c.postId !== removed.id);
-  await removeDoc("posts", removed.id);
-  for (const c of removedComments) await removeDoc("comments", c.id);
+  const post = byId(db.posts, req.params.id);
+  if (!post) return res.status(404).json({ error: "Post not found" });
+  await deletePostCascade(post);
   res.json({ ok: true });
 }));
 
