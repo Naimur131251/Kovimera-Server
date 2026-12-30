@@ -1,7 +1,7 @@
 {
   "name": "kovimera-server",
-  "version": "4.0.0",
-  "description": "Kovimera Phase 4 API server (single-file Express backend)",
+  "version": "5.0.0",
+  "description": "Kovimera Phase 5 API server (single-file Express backend)",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -10,7 +10,8 @@
   },
   "scripts": {
     "dev": "node --watch index.js",
-    "start": "node index.js"
+    "start": "node index.js",
+    "smoke:phase5": "node smoke-phase5.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

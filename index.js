@@ -1,5 +1,5 @@
 // ============================================================================
-// Kovimera — Phase 4 server (PWA push + leaderboard; Phase 1-3 preserved)
+// Kovimera — Phase 5 server (technology tracks + content panel; Phase 1-4 preserved)
 // ALL backend code lives in this ONE JavaScript file (Express, ESM).
 // Sections: 1 Config · 2 Curriculum + comparisons + interview bank ·
 //           3 Seed data · 4 Data layer (demo in-memory / MongoDB) ·
@@ -11,6 +11,11 @@
 // hint mode (Gemini when configured, guided rule-based fallback otherwise),
 // interview practice, level assessments with verifiable certificates,
 // a talent directory, and Full-Stack Web Level 5.
+// Phase 4 adds: weekly leaderboard + optional Web Push reminders.
+// Phase 5 adds: DB-backed technology tracks (HTML first) edited by admins/
+// moderators in a content panel — Video -> Practice -> Exam -> Cheat Sheet
+// (watermarked PDF) -> Revision, module/final projects, doubts, device
+// sessions with a 2-device limit, and an audit log.
 // ============================================================================
 
 import express from "express";
@@ -18,7 +23,7 @@ import cors from "cors";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHmac } from "node:crypto";
 
 dotenv.config();
 
@@ -66,6 +71,11 @@ const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || "").trim();
 const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || "").trim();
 const VAPID_SUBJECT = (process.env.VAPID_SUBJECT || "").trim() || "mailto:admin@kovimera.app";
 const PUSH_ENABLED = Boolean(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
+// Phase 5: secret for short-lived cheat-sheet PDF tokens (falls back to the
+// JWT secret) and the per-account active-device limit (demo account exempt).
+const CONTENT_TOKEN_SECRET = (process.env.CONTENT_TOKEN_SECRET || "").trim() || JWT_SECRET;
+const SESSION_DEVICE_LIMIT = Math.min(5, Math.max(1,
+  Number(process.env.SESSION_DEVICE_LIMIT) || 2));
 
 // ----------------------------------------------------------------------------
 // 2. CURRICULUM — Full-Stack Web Levels 0–5 (6 concepts per level) plus
@@ -1527,6 +1537,891 @@ const INTERVIEW_BY_ID = new Map(INTERVIEW_QUESTIONS.map((q) => [q.id, q]));
 const INTERVIEW_TOPICS = [...new Set(INTERVIEW_QUESTIONS.map((q) => q.topic))];
 
 // ----------------------------------------------------------------------------
+// 2b. PHASE 5 — Technology tracks (HTML first). This is only the SEED: on
+// first boot / upgrade the topics are copied into the techTracks/techTopics
+// collections, and from then on admins/moderators edit them in the panel.
+// Panel edits persist in MongoDB and are never overwritten by this seed.
+// First module is seeded "published" (testable learner flow); the rest are
+// "draft" with structured content ready to review, edit and publish.
+// Exam answers + cheat sheets live server-side only until a learner passes.
+// ----------------------------------------------------------------------------
+const techQ = (q, correct, wrong1, wrong2, wrong3, explain) => {
+  // Rotate the correct option to a varied position (deterministic).
+  const options = [wrong1, wrong2, wrong3];
+  const answer = (q.length + correct.length) % 4;
+  options.splice(answer, 0, correct);
+  return { q, options, answer, explain };
+};
+const techTopic = (slug, title, moduleTitle, order, minutes, summary, lesson, practice, cheat, questions) => ({
+  id: `tt_${slug}`,
+  trackSlug: "html",
+  slug, title, summary, moduleTitle, order, minutes,
+  status: order <= 4 ? "published" : "draft",
+  lesson: { what: lesson[0], why: lesson[1], how: lesson[2], codeExample: lesson[3] },
+  practice: practice ? { prompt: practice[0], starterCode: practice[1] } : null,
+  practiceTasks: [],
+  videoUrl: "", videoDurationSec: 0,
+  exam: { passMark: 70, durationSec: Math.max(300, questions.length * 60), questions },
+  cheatSheet: {
+    sections: cheat[0].map(([heading, items]) => ({ heading, items })),
+    code: cheat[1],
+  },
+  createdAt: "2026-12-30T00:00:00.000Z", updatedAt: "2026-12-30T00:00:00.000Z",
+  createdBy: "seed", updatedBy: "seed",
+});
+
+const HTML_SEED_TRACK = {
+  id: "track_html", slug: "html", name: "HTML", order: 1,
+  description: "Build the structure of every web page: documents, text, links, media, tables, forms, semantics, accessibility and modern HTML APIs — topic by topic, with an exam and a cheat sheet for each.",
+  createdAt: "2026-12-30T00:00:00.000Z", updatedAt: "2026-12-30T00:00:00.000Z",
+};
+
+const HTML_SEED_TOPICS = [
+  // ---- Module 1: Document Foundations (published) -------------------------
+  techTopic("html-document-structure", "HTML Document Structure", "Document Foundations", 1, 12,
+    "Every web page is an HTML document: a doctype, an html root, a head for metadata and a body for visible content.",
+    ["HTML (HyperText Markup Language) describes the structure and meaning of a web page with elements written as tags. A complete document has a doctype declaration, one html root element, a head section for information about the page, and a body section for everything the visitor sees.",
+     "Browsers, search engines and assistive technology all read this structure first. A correct skeleton means your page renders predictably everywhere and every later topic (CSS, JavaScript, SEO) has a solid base to attach to.",
+     "Start every file with <!DOCTYPE html>, then <html lang=\"en\">, a <head> with charset, viewport and title, and a <body> with your content. Elements nest inside each other like boxes, and most need a matching closing tag.",
+     `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>My First Page</title>
+  </head>
+  <body>
+    <h1>Hello, web!</h1>
+    <p>This is my first HTML page.</p>
+  </body>
+</html>`],
+    ["Create a complete HTML document with a title, one heading and two paragraphs about yourself.",
+     `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>About Me</title>
+  </head>
+  <body>
+    <!-- your heading and paragraphs here -->
+  </body>
+</html>`],
+    [[["The skeleton", ["<!DOCTYPE html> first, always", "<html> wraps everything", "<head> = about the page", "<body> = visible content"]],
+      ["Rules that matter", ["Close the tags you open", "Nest elements, never overlap them", "One <title> per page, inside <head>", "Set lang so screen readers pronounce correctly"]]],
+     `<!DOCTYPE html>
+<html lang="en">
+  <head><title>Page title</title></head>
+  <body>Visible content</body>
+</html>`],
+    [techQ("What does HTML stand for?", "HyperText Markup Language", "HighText Machine Language", "Hyperlinks and Text Mode Language", "Home Tool Markup Language", "HTML is HyperText Markup Language — markup that describes page structure."),
+     techQ("Where does the visible content of a page go?", "Inside <body>", "Inside <head>", "Inside <title>", "After </html>", "Everything the visitor sees lives in the body element."),
+     techQ("Which element wraps the whole document?", "<html>", "<body>", "<main>", "<document>", "The html element is the root that contains head and body."),
+     techQ("What is the <head> mainly for?", "Metadata about the page, like title and charset", "The page header banner", "Headings h1 to h6", "Navigation links", "Head holds machine-readable information, not visible content."),
+     techQ("Why set lang=\"en\" on the html element?", "So browsers and screen readers know the page language", "To translate the page automatically", "To load English fonts", "It is required for CSS to work", "The lang attribute declares the content language for accessibility and tools."),
+     techQ("Most HTML elements are written as…", "An opening tag, content, and a closing tag", "A single word with no brackets", "A function call with parentheses", "JSON key-value pairs", "Example: <p>text</p> — opening tag, content, closing tag.")]),
+
+  techTopic("doctype-and-root-element", "Doctype & the Root Element", "Document Foundations", 2, 8,
+    "The doctype switches the browser into standards mode, and the html element carries language and direction for the whole page.",
+    ["<!DOCTYPE html> is not a tag — it is a declaration that tells the browser to render in standards mode using modern HTML rules. The <html> element is the document root; its lang and dir attributes describe the language and text direction of everything inside.",
+     "Without a doctype, browsers fall back to quirks mode and lay pages out with 1990s bugs. Correct lang helps screen readers, search engines and translation tools; dir=\"rtl\" makes right-to-left languages display properly.",
+     "Put the doctype as the very first line, before anything else. Set lang to the main language code (en, bn, ar) and add dir=\"rtl\" only for right-to-left languages. You can override lang on individual elements that switch language.",
+     `<!DOCTYPE html>
+<html lang="bn">
+  <head>
+    <meta charset="UTF-8" />
+    <title>আমার পেজ</title>
+  </head>
+  <body>
+    <p>এই পেজটি বাংলায়।</p>
+    <p lang="en">This sentence is in English.</p>
+  </body>
+</html>`],
+    ["Make a page in your own language: set the correct lang code and add one sentence in a second language with its own lang attribute.",
+     `<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Languages</title></head>
+  <body>
+    <!-- your sentences here -->
+  </body>
+</html>`],
+    [[["Doctype", ["First line of the file", "Triggers standards mode", "No closing tag — it is a declaration"]],
+      ["Root element", ["lang = main language code", "dir=\"rtl\" for right-to-left text", "Override lang on inner elements when language changes"]]],
+     `<!DOCTYPE html>
+<html lang="en" dir="ltr">
+  ...
+</html>`],
+    [techQ("What happens if the doctype is missing?", "The browser may render in quirks mode with old layout bugs", "The page will not load at all", "CSS stops working completely", "The title disappears", "No doctype means quirks mode — unpredictable legacy layout."),
+     techQ("Where must <!DOCTYPE html> appear?", "As the very first line of the file", "Inside the head", "At the end of the body", "Anywhere, order does not matter", "It must come before the html element, first in the file."),
+     techQ("Which attribute declares the page language?", "lang", "language", "locale", "charset", "The lang attribute on <html> declares the content language."),
+     techQ("When do you add dir=\"rtl\"?", "For right-to-left languages like Arabic or Hebrew", "For mobile layouts", "To right-align all text with CSS", "For pages with many images", "dir sets text direction; rtl is for right-to-left scripts."),
+     techQ("Is <!DOCTYPE html> an HTML element?", "No, it is a declaration, not an element", "Yes, it is the root element", "Yes, it replaces <html>", "Only in HTML5", "The doctype is a declaration that selects standards mode.")]),
+
+  techTopic("head-element-and-metadata", "The Head Element & Metadata", "Document Foundations", 3, 12,
+    "Charset, viewport, title, description and linked resources — the head controls how browsers and search engines understand your page.",
+    ["The head contains metadata: the character encoding, the viewport for mobile scaling, the page title shown in tabs and search results, a description for search snippets, and links to stylesheets and icons. None of it is displayed in the page body.",
+     "A missing charset can garble non-English text, a missing viewport makes phones render a shrunken desktop page, and a weak title/description costs clicks in search results. The head is small but high-impact.",
+     "Put <meta charset=\"UTF-8\"> first inside head, then the viewport meta, a unique descriptive title (about 50-60 characters), a meta description, and resource links. Keep the head tidy — browsers parse it before showing anything.",
+     `<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kovimera — Learn HTML step by step</title>
+  <meta name="description" content="Learn HTML topic by topic with exams and cheat sheets." />
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>`],
+    ["Write a head section for a bakery website: charset, viewport, title, description and a stylesheet link.",
+     `<head>
+  <!-- charset, viewport, title, description, stylesheet -->
+</head>`],
+    [[["Always include", ["<meta charset=\"UTF-8\"> first", "Viewport meta for mobile", "Unique <title> per page"]],
+      ["Good to add", ["Meta description for search snippets", "Favicon link", "Stylesheet links in head, not body"]]],
+     `<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Page title</title>
+<meta name="description" content="Short summary." />`],
+    [techQ("Why should the charset meta come first in the head?", "So the browser decodes text correctly from the start", "To make the page load faster", "Search engines require it first", "It sets the page language", "The encoding must be known before text is parsed, or characters garble."),
+     techQ("What does the viewport meta do?", "Makes the page scale correctly on mobile screens", "Sets the browser window size on desktop", "Zooms images to full width", "Enables dark mode", "width=device-width matches layout width to the device screen."),
+     techQ("Where does the <title> text appear?", "Browser tab and search results", "At the top of the page body", "In the footer", "Only in the source code", "The title labels the tab and is the headline in search results."),
+     techQ("What is the meta description used for?", "The summary text under your link in search results", "Styling the page", "Screen reader announcements only", "Storing page keywords for ranking", "It often becomes the search snippet, so write it for humans."),
+     techQ("Which of these does NOT belong in the head?", "A visible navigation menu", "A stylesheet link", "The page title", "A favicon link", "Visible content belongs in the body, never the head.")]),
+
+  techTopic("body-and-content-flow", "Body, Elements & Content Flow", "Document Foundations", 4, 10,
+    "Elements, attributes, nesting, comments and the difference between block and inline content inside the body.",
+    ["Inside the body, content is built from elements. Elements can carry attributes (name=\"value\") that configure them, they nest inside each other, and they flow either as blocks that stack vertically or inline pieces that sit within a line of text. HTML comments let you leave notes that browsers ignore.",
+     "Understanding nesting and flow is how you predict layout before CSS even loads, and attributes are how almost every later feature — links, images, forms — is configured. Broken nesting is the most common beginner bug.",
+     "Open and close tags in mirror order: last opened, first closed. Quote attribute values, use lowercase tag names, and indent nested elements so the structure is readable. Use <!-- comments --> for notes, never for hiding secrets.",
+     `<body>
+  <!-- A comment: browsers ignore this -->
+  <h1 class="page-title">Welcome</h1>
+  <p>Text with <strong>bold words</strong> and
+     a <a href="https://example.com">link</a> inline.</p>
+  <div id="box">
+    <p>Nested paragraph inside a div.</p>
+  </div>
+</body>`],
+    ["Build a small profile card: a div containing a heading, a paragraph with a strong word and a link, plus an HTML comment.",
+     `<body>
+  <!-- profile card -->
+</body>`],
+    [[["Element anatomy", ["<tag attribute=\"value\">content</tag>", "Void elements have no closing tag: <br>, <img>, <hr>", "Attributes configure, content displays"]],
+      ["Flow", ["Block: stacks, full width (div, p, h1)", "Inline: sits in text (a, strong, span)", "Nest in mirror order: last open, first close"]]],
+     `<p class="intro">Hello <strong>world</strong></p>
+<!-- note to self -->
+<br />`],
+    [techQ("Which is a correctly nested example?", "<p><strong>text</strong></p>", "<p><strong>text</p></strong>", "<strong><p>text</strong></p>", "<p>text<strong></p>", "Tags close in mirror order: last opened, first closed."),
+     techQ("What is an attribute?", "A name=\"value\" setting inside an opening tag", "A CSS property", "A type of heading", "Text between tags", "Attributes like href or class configure an element."),
+     techQ("Which element is inline by default?", "<a>", "<div>", "<p>", "<h1>", "Links flow inside text; div, p and headings are block-level."),
+     techQ("How do you write an HTML comment?", "<!-- note -->", "// note", "/* note */", "# note", "HTML comments use <!-- and --> and are ignored by browsers."),
+     techQ("Which of these is a void element?", "<img>", "<p>", "<a>", "<div>", "Void elements like img, br and hr have no closing tag or content.")]),
+
+  // ---- Module 2: Text & Lists (draft) --------------------------------------
+  techTopic("headings-and-paragraphs", "Headings & Paragraphs", "Text & Lists", 5, 10,
+    "h1-h6 build the document outline; paragraphs and line breaks structure readable text.",
+    ["Headings h1 to h6 rank sections from most to least important, and paragraphs <p> group sentences into readable blocks. Together they form the outline that readers skim and search engines and screen readers use to navigate.",
+     "One clear h1 and a logical heading order make pages scannable and accessible. Skipping levels or using headings just for big text breaks that outline.",
+     "Use exactly one h1 for the page topic, then h2 for sections and h3 for subsections without skipping. Wrap text in paragraphs; use <br> only for genuine line breaks like addresses or poems, and <hr> for a thematic break.",
+     `<h1>Learning HTML</h1>
+<p>HTML gives every page its structure.</p>
+<h2>Why structure matters</h2>
+<p>Readers skim headings first.</p>
+<h3>For screen readers</h3>
+<p>Headings become a navigable outline.</p>
+<hr />
+<p>Next topic: lists.</p>`],
+    ["Write an article skeleton: one h1, two h2 sections each with a paragraph, and one h3 subsection.",
+     `<h1>Article title</h1>
+<!-- sections here -->`],
+    [[["Headings", ["One h1 per page", "Never skip levels (h2 then h4)", "Headings describe sections, not font size"]],
+      ["Text blocks", ["<p> for paragraphs", "<br> only for real line breaks", "<hr> = thematic break"]]],
+     `<h1>Title</h1>
+<h2>Section</h2>
+<p>Paragraph text.</p>`],
+    [techQ("How many h1 elements should a page normally have?", "One", "As many as look good", "Six, one per level", "None, use divs", "One h1 states the page topic; sections use h2 and below."),
+     techQ("What is wrong with jumping from h2 straight to h4?", "It breaks the document outline for assistive technology", "The h4 will not display", "It is invalid HTML syntax", "Browsers convert it to h3", "Skipped levels confuse screen-reader navigation."),
+     techQ("When is <br> the right choice?", "A genuine line break, like an address or poem", "To add space between paragraphs", "After every heading", "Instead of closing a paragraph", "Spacing is CSS work; br is for meaningful breaks."),
+     techQ("What does <hr> represent?", "A thematic break between sections", "A horizontal scrollbar", "A heading rule for titles", "A table row", "hr marks a shift in topic, rendered as a line by default.")]),
+
+  techTopic("text-formatting-and-inline", "Text Formatting & Inline Elements", "Text & Lists", 6, 10,
+    "strong, em, mark, small, sub, sup and span — inline meaning inside sentences.",
+    ["Inline elements add meaning inside text: <strong> for importance, <em> for emphasis, <mark> for highlighted relevance, <small> for fine print, <sub>/<sup> for subscripts and superscripts, and <span> as a neutral hook for styling.",
+     "Choosing semantic inline tags over pure visual ones (<b>, <i>) means screen readers can convey importance and emphasis, and your meaning survives even without CSS.",
+     "Wrap the exact words that carry the meaning. Use strong/em when the meaning matters, b/i only for visual offset with no extra importance, and span when you only need a styling or scripting hook.",
+     `<p>This is <strong>important</strong> and this is <em>emphasised</em>.</p>
+<p>Search found <mark>HTML</mark> in this sentence.</p>
+<p>Water is H<sub>2</sub>O and 2<sup>10</sup> is 1024.</p>
+<p><small>Terms apply. See details.</small></p>`],
+    ["Write a product blurb using strong for the price, em for a benefit, and small for a disclaimer.",
+     `<p><!-- product blurb --></p>`],
+    [[["Meaning tags", ["<strong> importance", "<em> emphasis", "<mark> highlighted relevance", "<small> fine print"]],
+      ["Neutral hooks", ["<span> inline styling hook", "<sub> / <sup> below / above the line", "<b>/<i> visual only, no meaning"]]],
+     `<strong>Important</strong>
+<em>Emphasis</em>
+<span class="price">$10</span>`],
+    [techQ("What does <strong> communicate?", "Importance, not just bold appearance", "A larger font size", "A heading inside text", "A link target", "Strong marks importance; browsers render it bold by default."),
+     techQ("When is <em> better than <i>?", "When the words carry spoken emphasis", "When you want a bigger slant", "Inside headings only", "For foreign words always", "Em is semantic emphasis; i is a visual offset."),
+     techQ("What is <span> for?", "A neutral inline hook for styling or scripting", "A paragraph break", "Bold text", "A table cell", "Span has no meaning of its own — it groups inline content."),
+     techQ("Which tag highlights text as relevant, like search matches?", "<mark>", "<strong>", "<small>", "<sup>", "Mark indicates highlighted relevance in context.")]),
+
+  techTopic("lists-ordered-unordered", "Lists: Ordered, Unordered & Description", "Text & Lists", 7, 10,
+    "ul, ol, li and dl — grouping related items, steps, navigation and term definitions.",
+    ["Lists group related items: <ul> for unordered bullets, <ol> for ordered steps or rankings, <li> for each item, and <dl> with <dt>/<dd> for term-and-definition pairs. Lists can nest to show hierarchy.",
+     "Menus, steps, features and FAQs are all lists in disguise. Correct list markup gives screen readers item counts and positions ('item 2 of 5') for free.",
+     "Put only li elements directly inside ul/ol. Nest a new list inside an li, not between items. Use ol start/reversed only when numbering truly matters, and dl for glossaries or key-value pairs.",
+     `<h2>Steps</h2>
+<ol>
+  <li>Write the HTML</li>
+  <li>Style with CSS</li>
+  <li>Publish</li>
+</ol>
+<ul>
+  <li>Fast</li>
+  <li>Free
+    <ul><li>No licence fees</li></ul>
+  </li>
+</ul>`],
+    ["Make a recipe: an unordered ingredient list and an ordered steps list with one nested sub-list.",
+     `<h2>Recipe</h2>
+<!-- ingredients + steps -->`],
+    [[["List types", ["<ul> bullets, order does not matter", "<ol> numbers, order matters", "<dl> term + definition pairs"]],
+      ["Rules", ["Only <li> directly inside ul/ol", "Nest lists inside an <li>", "Navigation menus are lists of links"]]],
+     `<ul><li>One</li><li>Two</li></ul>
+<ol><li>First</li><li>Second</li></ol>`],
+    [techQ("Which list fits a cooking recipe's steps?", "<ol>, because order matters", "<ul>, because steps are bullets", "<dl>, because steps are terms", "A table", "Ordered lists number sequential steps."),
+     techQ("What may sit directly inside a <ul>?", "Only <li> elements", "Paragraphs and headings", "Any inline element", "Only links", "List items are the only direct children allowed."),
+     techQ("Where does a nested list go?", "Inside an <li> of the parent list", "Between two <li> elements", "After the closing </ul>", "Inside the <ul> tag itself", "Nesting inside an li keeps the hierarchy valid."),
+     techQ("What is <dl> designed for?", "Term and definition pairs", "Download links", "Decorative lists", "Data tables", "Description lists pair dt terms with dd definitions.")]),
+
+  techTopic("quotations-and-code-text", "Quotations, Code & Preformatted Text", "Text & Lists", 8, 9,
+    "blockquote, q, cite, code, pre, kbd and time — quoting people and showing code honestly.",
+    ["<blockquote> quotes a block from another source, <q> quotes inline (browsers add quote marks), <cite> names the work cited, <code> marks code fragments, <pre> preserves whitespace, <kbd> shows keyboard input, and <time> makes dates machine-readable.",
+     "These elements keep attribution and meaning attached to content. Time with a datetime attribute lets search engines and calendars read exact dates; pre+code is how every tutorial shows examples.",
+     "Use blockquote for longer quotes with a footer/cite for attribution, q for short inline quotes, and pre wrapping code for multi-line samples. Escape < as &lt; when showing tags as text.",
+     `<blockquote>
+  <p>The web is for everyone.</p>
+  <footer>— <cite>Tim Berners-Lee</cite></footer>
+</blockquote>
+<p>Press <kbd>Ctrl</kbd> + <kbd>S</kbd> to save.</p>
+<pre><code>&lt;p&gt;Hello&lt;/p&gt;</code></pre>
+<p>Published <time datetime="2026-12-30">30 December 2026</time>.</p>`],
+    ["Quote a favourite line with attribution, show a one-line code sample, and add a machine-readable date.",
+     `<!-- quote, code, time -->`],
+    [[["Quoting", ["<blockquote> block quote", "<q> inline quote, marks added", "<cite> title of the work cited"]],
+      ["Code & dates", ["<code> inline code", "<pre> keeps whitespace", "<time datetime=\"...\"> machine-readable date", "Escape < as &lt; in samples"]]],
+     `<blockquote><p>Quote</p></blockquote>
+<pre><code>code sample</code></pre>`],
+    [techQ("Which element quotes a short phrase inside a sentence?", "<q>", "<blockquote>", "<cite>", "<pre>", "q is the inline quotation element."),
+     techQ("Why wrap code samples in <pre> as well as <code>?", "pre preserves line breaks and indentation", "It adds syntax colours", "code alone is invalid", "It makes text smaller", "Preformatted text keeps whitespace exactly as written."),
+     techQ("What does the datetime attribute on <time> provide?", "A machine-readable date value", "A timezone conversion", "A countdown timer", "The current time automatically", "datetime gives tools an unambiguous date to parse."),
+     techQ("How do you show the literal text <p> inside a code sample?", "Escape it as &lt;p&gt;", "Put it in a comment", "Use capital letters <P>", "Wrap it in quotes", "Escaped entities display as text instead of parsing as tags.")]),
+
+  // ---- Module 3: Links, Images & Media (draft) ------------------------------
+  techTopic("links-and-anchors", "Links & Anchors", "Links, Images & Media", 9, 12,
+    "href, absolute vs relative URLs, fragment links, target, rel and downloadable files.",
+    ["The <a> element creates hyperlinks with href. URLs can be absolute (full address), relative to the current page, root-relative (/path), or fragments (#section) that jump within a page. target and rel control new tabs and security; download suggests saving a file.",
+     "Links are the web's defining feature. Descriptive link text, safe new-tab behaviour and correct relative paths are the difference between a site that works and one full of dead ends.",
+     "Write link text that makes sense alone ('Read the HTML guide', not 'click here'). For target=\"_blank\" always add rel=\"noopener\". Use id attributes as fragment targets, and mailto:/tel: for email and phone links.",
+     `<a href="https://example.com">Absolute link</a>
+<a href="/about">Root-relative link</a>
+<a href="guide.html">Relative link</a>
+<a href="#pricing">Jump to pricing</a>
+<a href="https://example.com" target="_blank" rel="noopener">New tab, safely</a>
+<a href="mailto:hello@example.com">Email us</a>
+<section id="pricing">...</section>`],
+    ["Build a small nav: home, a fragment link to a section below, an external link in a new tab, and an email link.",
+     `<nav><!-- links here --></nav>`],
+    [[["URL kinds", ["Absolute: https://example.com/page", "Root-relative: /about", "Relative: guide.html, ../up.html", "Fragment: #section-id"]],
+      ["Safety & clarity", ["target=\"_blank\" + rel=\"noopener\"", "Descriptive link text, never 'click here'", "mailto: and tel: for contact links"]]],
+     `<a href="/about">About</a>
+<a href="#top">Back to top</a>`],
+    [techQ("What does href=\"#pricing\" do?", "Jumps to the element with id=\"pricing\" on the page", "Opens a page named pricing", "Downloads a price list", "Links to another website", "Fragment links target ids within the same page."),
+     techQ("Why add rel=\"noopener\" with target=\"_blank\"?", "It stops the new page from controlling your tab", "It makes the link open faster", "It is required for styling", "It hides the URL", "Noopener prevents tab-nabbing via window.opener."),
+     techQ("Which link text is best for accessibility?", "Read the HTML guide", "Click here", "Here", "Link", "Descriptive text makes sense out of context, e.g. in a links list."),
+     techQ("What kind of URL is /about?", "Root-relative", "Absolute", "Fragment", "Protocol-relative", "A leading slash means relative to the site root.")]),
+
+  techTopic("images-and-alt-text", "Images & Alt Text", "Links, Images & Media", 10, 12,
+    "img src, meaningful alt text, dimensions, lazy loading and responsive srcset basics.",
+    ["<img> embeds an image with src and alt. Alt text describes the image for people who cannot see it and shows if the image fails. width/height reserve space to prevent layout shift, loading=\"lazy\" defers off-screen images, and srcset lets browsers pick a size.",
+     "Images without alt text are invisible to screen-reader users and search engines. Reserved dimensions stop pages jumping around while loading — a core quality signal.",
+     "Write alt that conveys the image's purpose, or alt=\"\" for purely decorative images. Always set width and height (or aspect ratio), lazy-load below-the-fold images, and offer srcset sizes for large photos.",
+     `<img src="team.jpg" alt="Our team celebrating the launch"
+     width="800" height="450" loading="lazy" />
+<img src="divider.svg" alt="" />
+<img src="photo-800.jpg"
+     srcset="photo-400.jpg 400w, photo-800.jpg 800w, photo-1600.jpg 1600w"
+     sizes="(max-width: 600px) 400px, 800px"
+     alt="Mountain sunrise over the valley" />`],
+    ["Add three images: one informative with alt text, one decorative, and one lazy-loaded with dimensions.",
+     `<!-- three images -->`],
+    [[["Alt text", ["Describe purpose, not 'image of...'", "Decorative image: alt=\"\"", "Never omit the alt attribute"]],
+      ["Performance", ["width + height prevent layout shift", "loading=\"lazy\" below the fold", "srcset + sizes for responsive photos"]]],
+     `<img src="cat.jpg" alt="A cat asleep on a keyboard"
+     width="640" height="420" loading="lazy" />`],
+    [techQ("What alt text should a purely decorative image have?", "Empty: alt=\"\"", "The file name", "The word 'decorative'", "No alt attribute at all", "Empty alt tells assistive tech to skip it."),
+     techQ("Why set width and height on images?", "To reserve space and prevent layout shift", "To force the image bigger", "For SEO keywords", "Browsers require them to display images", "Reserved aspect ratio stops content jumping while loading."),
+     techQ("What does loading=\"lazy\" do?", "Defers loading until the image nears the viewport", "Blurs the image until clicked", "Loads a smaller file", "Disables caching", "Lazy images load only when almost visible, saving data."),
+     techQ("What does srcset let the browser do?", "Choose an image size that fits the screen", "Animate between images", "Crop images automatically", "Add captions", "The browser picks the best candidate for size and density.")]),
+
+  techTopic("audio-and-video", "Audio & Video", "Links, Images & Media", 11, 12,
+    "Native audio/video players, sources, posters, captions tracks and autoplay rules.",
+    ["<audio> and <video> embed media with built-in controls. Multiple <source> children offer format fallbacks, poster shows a preview image, and <track> adds captions/subtitles. Browsers block autoplay with sound; muted autoplay is usually allowed.",
+     "Native players work everywhere with no plugins, and captions make video usable for deaf viewers, quiet rooms and search indexing. Respecting autoplay rules avoids a broken first impression.",
+     "Always include controls unless you build your own accessible player. Provide WebM/MP4 sources, a poster, preload=\"metadata\", and a captions track with kind=\"captions\". Never autoplay sound.",
+     `<video controls poster="cover.jpg" preload="metadata" width="720">
+  <source src="lesson.webm" type="video/webm" />
+  <source src="lesson.mp4" type="video/mp4" />
+  <track kind="captions" src="captions-en.vtt" srclang="en" label="English" default />
+  Your browser does not support video.
+</video>
+<audio controls src="podcast.mp3"></audio>`],
+    ["Embed a video with controls, a poster, two sources and an English captions track.",
+     `<video controls><!-- sources + track --></video>`],
+    [[["Player basics", ["controls shows the native player", "<source> children = format fallbacks", "poster = preview image"]],
+      ["Accessibility & rules", ["<track kind=\"captions\"> for subtitles", "Autoplay with sound is blocked", "preload=\"metadata\" saves data"]]],
+     `<video controls poster="cover.jpg">
+  <source src="clip.mp4" type="video/mp4" />
+</video>`],
+    [techQ("Why provide multiple <source> elements?", "Format fallbacks so every browser can play one", "To play videos in sequence", "For higher resolution only", "To add captions", "The browser uses the first format it supports."),
+     techQ("What does the poster attribute do?", "Shows a preview image before playback", "Adds a watermark", "Sets the video title", "Loops the video", "Poster is the still image shown until play is pressed."),
+     techQ("Which autoplay is generally allowed?", "Muted autoplay", "Autoplay with sound", "Autoplay only on desktop", "No autoplay is ever allowed", "Browsers block sound autoplay; muted usually works."),
+     techQ("What adds captions to a video?", "<track kind=\"captions\"> with a WebVTT file", "The alt attribute", "A <caption> element", "The title attribute", "Track elements load timed text like captions.")]),
+
+  techTopic("responsive-images-and-figures", "Responsive Images & Figures", "Links, Images & Media", 12, 10,
+    "picture for art direction, figure/figcaption for captioned media, and image formats.",
+    ["<picture> with <source media> swaps different images at different sizes (art direction), while srcset serves the same image at different resolutions. <figure> groups media with a <figcaption> caption. Modern formats like WebP/AVIF shrink files dramatically.",
+     "Phones should not download desktop-sized hero images, and captions tied to figures stay meaningful for assistive technology. Format choice is often the biggest page-weight win available.",
+     "Use picture when the crop itself must change, srcset when only resolution changes. Wrap captioned images, charts and code in figure, and serve WebP/AVIF with a JPEG fallback via source type.",
+     `<picture>
+  <source media="(max-width: 600px)" srcset="hero-mobile.webp" type="image/webp" />
+  <source srcset="hero-desktop.webp" type="image/webp" />
+  <img src="hero-desktop.jpg" alt="Sunrise over the harbour" />
+</picture>
+<figure>
+  <img src="chart.png" alt="Bar chart: signups doubled in June" />
+  <figcaption>Signups by month, 2026.</figcaption>
+</figure>`],
+    ["Create a figure with a captioned image, then a picture element that serves a mobile crop under 600px.",
+     `<!-- figure + picture -->`],
+    [[["Choosing the tool", ["srcset: same image, many sizes", "<picture>: different crop per screen", "WebP/AVIF first, JPEG fallback"]],
+      ["Captions", ["<figure> groups media + caption", "<figcaption> is the caption", "Alt text still describes the image itself"]]],
+     `<figure>
+  <img src="a.jpg" alt="Description" />
+  <figcaption>Caption text</figcaption>
+</figure>`],
+    [techQ("When do you need <picture> instead of srcset?", "When a different crop/image should show at different sizes", "For every image", "Only for logos", "When the image is decorative", "Picture is art direction; srcset is resolution switching."),
+     techQ("What belongs inside <figure>?", "Media plus an optional figcaption", "Only tables", "Navigation links", "Form fields", "Figure groups self-contained content with its caption."),
+     techQ("Why serve WebP or AVIF?", "Much smaller files at similar quality", "They animate by default", "They need no alt text", "Older browsers require them", "Modern formats cut image weight significantly."),
+     techQ("Does a figcaption replace alt text?", "No, alt still describes the image", "Yes, always", "Only for charts", "Only if the caption is long", "Caption and alt serve different purposes; keep both.")]),
+
+  // ---- Module 4: Tables (draft) ---------------------------------------------
+  techTopic("tables-structure", "Tables: Rows, Cells & Headers", "Tables", 13, 12,
+    "table, tr, th, td, caption, thead/tbody/tfoot — presenting real tabular data.",
+    ["Tables present data that belongs in rows and columns: <table> wraps rows <tr>, header cells <th>, data cells <td>, an optional <caption> title, and thead/tbody/tfoot sections. Tables are for data, never for page layout.",
+     "Correct table markup lets screen readers announce row and column headers for every cell. Layout tables destroy that meaning and break on mobile.",
+     "Start with a caption describing the table, use th for headers (not bold td), group rows into thead/tbody, and keep tables simple enough to scan. Style with CSS, not presentational attributes.",
+     `<table>
+  <caption>Monthly signups</caption>
+  <thead>
+    <tr><th>Month</th><th>Signups</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>May</td><td>1,240</td></tr>
+    <tr><td>June</td><td>2,480</td></tr>
+  </tbody>
+</table>`],
+    ["Build a marks table for three students and two subjects, with a caption and header row.",
+     `<table>
+  <caption>Marks</caption>
+  <!-- head + body -->
+</table>`],
+    [[["Anatomy", ["<caption> table title, first child", "<th> header cell, <td> data cell", "<tr> one row"]],
+      ["Sections", ["<thead> header rows", "<tbody> data rows", "<tfoot> totals/footer rows", "Never use tables for layout"]]],
+     `<table>
+  <caption>Title</caption>
+  <tr><th>Name</th><th>Score</th></tr>
+  <tr><td>Ana</td><td>92</td></tr>
+</table>`],
+    [techQ("What is the difference between th and td?", "th is a header cell, td is a data cell", "th is taller than td", "td is only for numbers", "They are identical", "Header cells label rows/columns for assistive tech."),
+     techQ("Where does <caption> go?", "As the first child of the table", "After the table", "Inside the last row", "In the head element", "Caption titles the table and comes first."),
+     techQ("Why must tables not be used for page layout?", "They give false data meaning and break responsiveness", "They load too slowly", "CSS cannot style tables", "Browsers block layout tables", "Layout is CSS work; tables mean tabular data."),
+     techQ("Which section holds the main data rows?", "<tbody>", "<thead>", "<tfoot>", "<caption>", "Tbody groups the body rows of the table.")]),
+
+  techTopic("tables-spanning-and-accessibility", "Table Spanning & Accessibility", "Tables", 14, 10,
+    "colspan, rowspan, scope and headers — complex tables that stay understandable.",
+    ["colspan and rowspan let a cell span multiple columns or rows. The scope attribute on th declares whether it heads a column, row, or group, and headers/id wiring handles truly complex tables. Simple tables with clear th cells need little extra.",
+     "A merged header without scope leaves screen-reader users guessing which data belongs where. A few attributes keep complex data navigable cell by cell.",
+     "Add scope=\"col\" to column headers and scope=\"row\" to row headers. Use colspan/rowspan sparingly for genuine groupings, and test by reading the table row by row aloud.",
+     `<table>
+  <caption>Scores by subject</caption>
+  <tr>
+    <th scope="col">Student</th>
+    <th scope="col" colspan="2">Subjects</th>
+  </tr>
+  <tr>
+    <th scope="row">Ana</th>
+    <td>Math 92</td><td>English 88</td>
+  </tr>
+</table>`],
+    ["Make a timetable where one cell spans two columns (lunch break) and row headers use scope=\"row\".",
+     `<table>
+  <caption>Timetable</caption>
+  <!-- rows with spanning -->
+</table>`],
+    [[["Spanning", ["colspan = across columns", "rowspan = down rows", "Span only real groupings"]],
+      ["Accessibility", ["scope=\"col\" / scope=\"row\" on th", "Caption describes the table", "Keep tables as simple as possible"]]],
+     `<th scope="col" colspan="2">Group</th>
+<th scope="row">Row label</th>`],
+    [techQ("What does colspan=\"3\" do?", "Makes the cell span three columns", "Adds three columns to the table", "Repeats the cell three times", "Sets column width to 3px", "Colspan stretches one cell across columns."),
+     techQ("What does scope=\"row\" declare?", "This header labels its row", "The row is a header row", "The cell spans the row", "Screen readers skip the row", "Scope tells assistive tech what the header heads."),
+     techQ("Which attribute spans a cell vertically?", "rowspan", "colspan", "scope", "headers", "Rowspan stretches a cell down multiple rows."),
+     techQ("Best first step for an accessible complex table?", "Simplify it and use clear th headers with scope", "Add more merged cells", "Replace it with an image", "Hide it from screen readers", "Simple structure plus scope solves most cases.")]),
+
+  // ---- Module 5: Forms (draft) ----------------------------------------------
+  techTopic("forms-and-inputs", "Forms & Inputs", "Forms", 15, 14,
+    "form, input, button, name/value and how submissions actually travel to a server.",
+    ["A <form> collects user input and submits it. Controls like <input>, <textarea> and <select> each need a name — that name becomes the key sent to the server. method (GET/POST) and action decide how and where data travels; a submit button sends it.",
+     "Forms are how users sign up, search, buy and message. Understanding name/value pairs and GET vs POST is foundational for every backend you will build.",
+     "Use POST for anything that changes data or contains secrets, GET for searches that should be shareable in the URL. Give every control a name, and use a real <button type=\"submit\"> so Enter key submission works.",
+     `<form action="/signup" method="post">
+  <label for="name">Name</label>
+  <input id="name" name="name" type="text" autocomplete="name" />
+  <label for="email">Email</label>
+  <input id="email" name="email" type="email" autocomplete="email" />
+  <button type="submit">Create account</button>
+</form>`],
+    ["Build a contact form with name, email and message fields that POSTs to /contact.",
+     `<form action="/contact" method="post">
+  <!-- fields + submit -->
+</form>`],
+    [[["Submission", ["name becomes the data key", "GET = in URL, for searches", "POST = in body, for changes/secrets"]],
+      ["Controls", ["<input> single-line fields", "<textarea> multi-line text", "<select> dropdown choices", "<button type=\"submit\"> sends"]]],
+     `<form action="/search" method="get">
+  <input name="q" type="search" />
+  <button type="submit">Search</button>
+</form>`],
+    [techQ("Why does every form control need a name?", "The name is the key sent to the server with its value", "For CSS styling", "To show a label", "Browsers hide unnamed controls", "Submitted data is name=value pairs."),
+     techQ("When should a form use POST?", "When it changes data or contains secrets", "For search boxes", "When the form is short", "Always, GET is deprecated", "POST keeps data out of the URL and suits mutations."),
+     techQ("What does action=\"/signup\" mean?", "Data is sent to the /signup URL", "The form validates at /signup", "A page named signup opens first", "Nothing, it is decorative", "Action is the submission destination."),
+     techQ("Which element is best for multi-line text?", "<textarea>", "<input type=\"text\">", "<select>", "<p contenteditable>", "Textarea is built for longer text input.")]),
+
+  techTopic("input-types-and-attributes", "Input Types & Attributes", "Forms", 16, 14,
+    "email, password, number, date, checkbox, radio, file — choosing the right control and keyboard.",
+    ["The type attribute transforms an input: email, password, tel, number, date, checkbox, radio, range, color and file each bring their own UI, keyboard and built-in checks. Attributes like placeholder, autocomplete, min/max, step and multiple refine behaviour.",
+     "The right type gives mobile users the right keyboard and free validation hints. Radio groups (same name) enforce one choice; checkboxes allow many.",
+     "Match type to data: email for emails, tel for phones, date for dates. Add autocomplete tokens (name, email, current-password) so browsers can autofill, and use placeholder as a hint, never as the label.",
+     `<input type="email" name="email" autocomplete="email" placeholder="you@example.com" />
+<input type="password" name="password" autocomplete="current-password" />
+<input type="number" name="age" min="0" max="120" />
+<input type="date" name="dob" />
+<label><input type="radio" name="plan" value="free" /> Free</label>
+<label><input type="radio" name="plan" value="pro" /> Pro</label>
+<label><input type="checkbox" name="news" /> Email me updates</label>`],
+    ["Build a checkout mini-form: email, phone, quantity number, delivery date, and two radio payment options.",
+     `<form method="post" action="/checkout">
+  <!-- typed inputs -->
+</form>`],
+    [[["Pick the type", ["email / tel / url bring keyboards + checks", "date / time / number / range", "file for uploads, accept filters types"]],
+      ["Choice controls", ["Radio: same name = one choice", "Checkbox: independent toggles", "autocomplete helps browsers autofill"]]],
+     `<input type="email" autocomplete="email" />
+<input type="number" min="1" max="10" />`],
+    [techQ("How do radio buttons enforce a single choice?", "They share the same name", "They share the same id", "They are inside one label", "JavaScript is required", "Same-name radios form one group; selecting one clears others."),
+     techQ("What does type=\"email\" give you for free?", "Email keyboard on mobile and basic format checking", "Automatic account creation", "Spam filtering", "Encrypted sending", "The browser validates shape and shows the right keyboard."),
+     techQ("What is placeholder for?", "A short hint inside the empty field", "The field's label", "The submitted value", "Validation messages", "Placeholders vanish on typing; labels must stay visible."),
+     techQ("Why add autocomplete=\"email\"?", "So browsers can autofill the user's email", "To validate the email", "To send a confirmation", "For styling hooks", "Autocomplete tokens enable accurate autofill.")]),
+
+  techTopic("labels-and-form-accessibility", "Labels, Fieldsets & Form Accessibility", "Forms", 17, 12,
+    "label for/id, fieldset/legend, describedby hints and error messages everyone can use.",
+    ["Every control needs a visible <label> connected by for/id (or by wrapping). <fieldset> with <legend> groups related controls like radio sets. Hints and errors connect with aria-describedby, and errors should be text, not colour alone.",
+     "Labels enlarge the click target, announce the field to screen readers, and are legally expected in accessible products. Unlabelled forms are the most common accessibility failure on the web.",
+     "Pair each input id with a label for. Group radios/checkboxes in fieldset+legend. Put format hints in text linked via aria-describedby, and describe errors in words next to the field.",
+     `<fieldset>
+  <legend>Delivery speed</legend>
+  <label><input type="radio" name="speed" value="std" /> Standard</label>
+  <label><input type="radio" name="speed" value="fast" /> Express</label>
+</fieldset>
+<label for="pw">Password</label>
+<input id="pw" name="password" type="password" aria-describedby="pw-hint" />
+<p id="pw-hint">At least 8 characters.</p>`],
+    ["Label every field of a signup form, group two radio options in a fieldset, and add a describedby hint.",
+     `<form method="post" action="/signup">
+  <!-- labelled fields -->
+</form>`],
+    [[["Labels", ["<label for=\"id\"> matches input id", "Or wrap the input in the label", "Clicking the label focuses the field"]],
+      ["Grouping & hints", ["<fieldset> + <legend> for radio groups", "aria-describedby links hints/errors", "Errors in text, never colour alone"]]],
+     `<label for="email">Email</label>
+<input id="email" type="email" />`],
+    [techQ("How does a label connect to its input?", "The label's for matches the input's id", "They share a class", "The label comes after the input", "By the name attribute", "for/id pairing is the explicit connection (wrapping also works)."),
+     techQ("What groups a set of radio buttons with a caption?", "<fieldset> with <legend>", "<div> with <p>", "<section> with <h2>", "<form> with <title>", "Fieldset/legend announces the group question."),
+     techQ("Why is a placeholder not a label?", "It disappears while typing and is often low contrast", "It cannot be styled", "Screen readers read it twice", "It blocks submission", "Labels must remain visible and programmatically linked."),
+     techQ("How should form errors be communicated?", "In text near the field, linked for assistive tech", "Red border only", "A popup alert only", "By clearing the form", "Text errors work for everyone; colour alone does not.")]),
+
+  techTopic("form-validation-and-submission", "Validation & Submission", "Forms", 18, 12,
+    "required, pattern, minlength, novalidate — browser checks plus why the server must re-check.",
+    ["HTML validation attributes — required, type checks, minlength/maxlength, min/max, pattern — make the browser block bad submissions with helpful messages. novalidate turns that off when you handle validation yourself. Client checks are UX; the server must always validate again.",
+     "Instant feedback stops most mistakes before a round trip, but anyone can bypass the browser with curl. Trusting client validation alone is how bad data and attacks get in.",
+     "Mark truly required fields, set sensible lengths and ranges, and use pattern sparingly with a title explaining the format. Then repeat every check on the server and return clear errors.",
+     `<form action="/register" method="post">
+  <label for="user">Username</label>
+  <input id="user" name="username" required minlength="3" maxlength="24"
+         pattern="[a-z0-9_]+" title="Lowercase letters, numbers or underscore" />
+  <label for="age">Age</label>
+  <input id="age" name="age" type="number" min="13" max="120" required />
+  <button type="submit">Register</button>
+</form>`],
+    ["Add validation to a registration form: required username with pattern, age range, and a required email.",
+     `<form method="post" action="/register">
+  <!-- validated fields -->
+</form>`],
+    [[["Built-in checks", ["required blocks empty fields", "minlength / maxlength for text", "min / max for numbers and dates", "pattern + title for formats"]],
+      ["The golden rule", ["Client validation = user experience", "Server validation = security", "novalidate disables browser checks"]]],
+     `<input required minlength="3" />
+<input type="number" min="1" max="10" />`],
+    [techQ("Why must the server validate again?", "Client checks can be bypassed by anyone", "Browsers validate incorrectly", "HTML validation is only for mobile", "To make forms slower", "Requests can skip the browser entirely; server checks are the real gate."),
+     techQ("What does required do?", "Blocks submission while the field is empty", "Makes the label bold", "Encrypts the value", "Autofills the field", "Required fields must have a value before submit."),
+     techQ("What does novalidate on a form do?", "Disables the browser's built-in validation", "Deletes invalid data", "Validates twice", "Hides error messages only", "Use it when your own code handles validation."),
+     techQ("What should accompany a pattern attribute?", "A title explaining the expected format", "A placeholder only", "A hidden input", "Nothing", "Users need to know the format the pattern expects.")]),
+
+  // ---- Module 6: Semantic & Accessibility (draft) ----------------------------
+  techTopic("semantic-elements", "Semantic Elements", "Semantic HTML & Accessibility", 19, 12,
+    "header, nav, main, article, section, aside, footer — meaning instead of div soup.",
+    ["Semantic elements name the role of content: header, nav, main, article, section, aside and footer. They replace anonymous divs so browsers, search engines and assistive technology understand the page layout without guessing from class names.",
+     "Landmarks let screen-reader users jump straight to navigation or main content. Semantic structure also improves SEO understanding and makes code self-documenting for your team.",
+     "Use one main per page, nav for major link groups, article for self-contained pieces (posts, cards), section for thematic groups with headings, aside for related side content, and div only when nothing semantic fits.",
+     `<body>
+  <header><nav>...</nav></header>
+  <main>
+    <article>
+      <h1>Post title</h1>
+      <p>Post body...</p>
+    </article>
+    <aside>Related links</aside>
+  </main>
+  <footer>Copyright 2026</footer>
+</body>`],
+    ["Rebuild a blog page skeleton with header/nav, main with two articles, an aside and a footer — no divs.",
+     `<body>
+  <!-- semantic skeleton -->
+</body>`],
+    [[["Landmarks", ["<header> / <footer> page or section ends", "<nav> major navigation", "<main> the unique page content, once"]],
+      ["Content pieces", ["<article> self-contained piece", "<section> thematic group with heading", "<aside> related side content", "<div> only when nothing fits"]]],
+     `<main>
+  <article><h1>Title</h1></article>
+</main>`],
+    [techQ("How many <main> elements should a page have?", "One visible main", "One per section", "At least two", "None, use div", "Main holds the unique content, once per page."),
+     techQ("Which element fits a blog post card that could stand alone?", "<article>", "<aside>", "<nav>", "<span>", "Article is for self-contained, distributable content."),
+     techQ("What is <aside> for?", "Content related to, but separate from, the main flow", "Hidden content", "The page footer", "Advertisements only", "Asides hold sidebars, pull quotes and related links."),
+     techQ("Why prefer semantic tags over divs with classes?", "Meaning is built in for browsers and assistive tech", "They load faster", "Divs are deprecated", "CSS cannot style divs", "Semantics communicate structure without guessing class names.")]),
+
+  techTopic("landmarks-and-navigation", "Landmarks, Skip Links & Keyboard Flow", "Semantic HTML & Accessibility", 20, 11,
+    "Landmark regions, skip-to-content links, focus order and visible focus.",
+    ["Landmarks (banner, navigation, main, contentinfo, search, complementary) come free from semantic elements. A skip link lets keyboard users jump past repeated navigation. Focus order should follow visual order, and the focus indicator must stay visible.",
+     "Keyboard and screen-reader users navigate by landmarks and Tab. Without a skip link they must tab through every menu item on every page — a daily tax on your most determined users.",
+     "Make the first focusable element a skip link to #main that appears on focus. Keep DOM order logical, never use positive tabindex, and style :focus-visible instead of removing outlines.",
+     `<a class="skip-link" href="#main">Skip to content</a>
+<header>
+  <nav aria-label="Primary">...</nav>
+</header>
+<main id="main" tabindex="-1">
+  <h1>Page title</h1>
+</main>`],
+    ["Add a skip link, label two navs differently with aria-label, and give main an id target.",
+     `<!-- skip link + labelled navs + main -->`],
+    [[["Landmarks", ["header=banner, nav=navigation", "main, footer=contentinfo", "Label repeated landmarks: aria-label"]],
+      ["Keyboard", ["Skip link first, jumps to #main", "DOM order = focus order", "Never remove focus outlines", "Avoid positive tabindex"]]],
+     `<a href="#main">Skip to content</a>
+<main id="main">...</main>`],
+    [techQ("What does a skip link do?", "Lets keyboard users jump past repeated navigation", "Skips the login page", "Hides the menu on mobile", "Speeds up loading", "It moves focus straight to the main content."),
+     techQ("Why label two nav elements with aria-label?", "So users can tell the landmarks apart", "For CSS targeting", "Search engines require it", "To hide one from screen readers", "Distinct names make landmark navigation useful."),
+     techQ("What is wrong with tabindex=\"5\"?", "Positive values scramble the natural focus order", "It disables focus", "It only works on links", "It hides the element", "Positive tabindex creates a confusing jump order."),
+     techQ("Removing focus outlines with outline:none is…", "An accessibility failure unless replaced visibly", "Good clean design", "Required for buttons", "Fine if hover styles exist", "Keyboard users must see where focus is.")]),
+
+  techTopic("aria-and-accessibility-basics", "ARIA & Accessibility Basics", "Semantic HTML & Accessibility", 21, 12,
+    "Roles, aria-label, aria-expanded, live regions — and the first rule: native HTML first.",
+    ["ARIA attributes add accessibility information HTML cannot express: roles, aria-label names, aria-expanded states, aria-hidden, and live regions that announce updates. The first rule of ARIA is: if a native element does the job, use it instead.",
+     "A div with role=\"button\" still lacks keyboard behaviour that a real button has free. ARIA fixes gaps in custom widgets; misused ARIA makes things worse than plain HTML.",
+     "Reach for button, a, input and details/summary first. Add aria-label only when visible text cannot name a control, keep aria-expanded in sync with open state, and use aria-live=\"polite\" for status updates.",
+     `<button aria-expanded="false" aria-controls="menu">Menu</button>
+<ul id="menu" hidden>...</ul>
+<button aria-label="Close dialog">×</button>
+<div aria-live="polite" id="status"></div>
+<details>
+  <summary>More info</summary>
+  <p>Native disclosure, no ARIA needed.</p>
+</details>`],
+    ["Make an icon-only close button accessible, and a disclosure using details/summary instead of a div.",
+     `<!-- close button + details -->`],
+    [[["First rule", ["Native element beats ARIA role", "button = focus + Enter/Space free", "details/summary = built-in disclosure"]],
+      ["Useful ARIA", ["aria-label names icon controls", "aria-expanded mirrors open state", "aria-live announces updates", "aria-hidden hides decoration only"]]],
+     `<button aria-label="Search">🔍</button>
+<div aria-live="polite"></div>`],
+    [techQ("What is the first rule of ARIA?", "Use native HTML elements when they exist", "Add ARIA to everything", "Roles replace labels", "Hide decorative content", "Native semantics beat bolted-on roles."),
+     techQ("Why is <div role=\"button\"> worse than <button>?", "It lacks built-in keyboard focus and activation", "It cannot be styled", "It is invalid HTML", "Screen readers ignore it fully", "You must rebuild focus, Enter and Space handling yourself."),
+     techQ("When is aria-label appropriate?", "Naming a control with no visible text, like an icon button", "Replacing visible labels", "On every paragraph", "For SEO keywords", "It provides the accessible name when text cannot."),
+     techQ("What does aria-live=\"polite\" do?", "Announces content changes to screen readers", "Refreshes the page politely", "Makes text editable", "Delays animations", "Live regions speak updates without moving focus.")]),
+
+  // ---- Module 7: Meta, SEO & Embedding (draft) -------------------------------
+  techTopic("meta-seo-and-social", "Meta Tags, SEO & Social Sharing", "Meta, SEO & Embedding", 22, 12,
+    "Titles, descriptions, canonical URLs, Open Graph and Twitter cards that earn clicks.",
+    ["Search and social previews are built from your head: title, meta description, canonical link (the official URL), robots directives, and Open Graph tags (og:title, og:description, og:image) that control how links unfurl when shared.",
+     "A great page with a missing og:image shares as a grey box and gets ignored. Canonical tags stop duplicate URLs splitting your search ranking.",
+     "Give every page a unique title and description, an absolute canonical URL, and og tags with a 1200x630 image. Use semantic headings and alt text — SEO starts with honest structure.",
+     `<title>HTML Guide — Kovimera</title>
+<meta name="description" content="Learn HTML topic by topic." />
+<link rel="canonical" href="https://example.com/html-guide" />
+<meta property="og:title" content="HTML Guide" />
+<meta property="og:description" content="Learn HTML topic by topic." />
+<meta property="og:image" content="https://example.com/og.jpg" />
+<meta property="og:type" content="article" />`],
+    ["Write full sharing meta for a blog post: title, description, canonical and Open Graph tags.",
+     `<head>
+  <!-- SEO + social meta -->
+</head>`],
+    [[["Search basics", ["Unique title + description per page", "Canonical = official URL", "Headings + alt text support ranking"]],
+      ["Social cards", ["og:title / og:description", "og:image 1200x630, absolute URL", "og:type website or article"]]],
+     `<meta property="og:title" content="Title" />
+<meta property="og:image" content="https://example.com/og.jpg" />`],
+    [techQ("What does a canonical link declare?", "The official URL for this content", "The fastest mirror", "The author's homepage", "A backup page", "Canonicals consolidate duplicate URLs for search engines."),
+     techQ("Which tag controls the image shown when a link is shared?", "og:image", "meta description", "favicon", "og:type", "Open Graph image is the share preview picture."),
+     techQ("Why must og:image be an absolute URL?", "Social crawlers fetch it outside your page context", "Relative URLs are invalid HTML", "It loads faster", "For copyright reasons", "Crawlers need the full address to fetch the image."),
+     techQ("What size is recommended for og:image?", "1200 x 630 pixels", "100 x 100 pixels", "1920 x 1080 always", "Any size under 10px", "1200x630 renders well across social platforms.")]),
+
+  techTopic("iframes-and-embeds", "Iframes & Safe Embedding", "Meta, SEO & Embedding", 23, 11,
+    "Embedding maps, videos and widgets with sandbox, allow, loading and referrerpolicy.",
+    ["<iframe> embeds another page inside yours — maps, videos, payment widgets. Attributes control safety: sandbox restricts the embedded page's powers, allow grants specific features, loading=\"lazy\" defers it, and title describes it for assistive technology.",
+     "An unrestricted iframe can run scripts, open popups and track users. Sandbox plus a descriptive title keeps embeds useful without handing over your page.",
+     "Always give iframes a title. Add sandbox with only the permissions needed (allow-scripts, allow-same-origin carefully), lazy-load below-fold embeds, and prefer official embed URLs over scraping.",
+     `<iframe
+  src="https://www.youtube-nocookie.com/embed/VIDEO_ID"
+  title="HTML lesson video"
+  loading="lazy"
+  allow="accelerometer; encrypted-media; picture-in-picture"
+  allowfullscreen></iframe>
+<iframe src="/widget" title="Booking widget"
+  sandbox="allow-scripts allow-forms"></iframe>`],
+    ["Embed a map or video iframe with a title, lazy loading, and a sandboxed widget iframe.",
+     `<!-- two iframes -->`],
+    [[["Every iframe", ["title describing the embed", "loading=\"lazy\" below the fold", "Official embed URLs"]],
+      ["Sandbox", ["sandbox = maximum restriction", "Add back only needed allow-* tokens", "allow-scripts + allow-same-origin together can escape sandbox"]]],
+     `<iframe src="https://example.com/embed"
+  title="Embedded content" loading="lazy"></iframe>`],
+    [techQ("Why does every iframe need a title?", "Screen readers announce it so users know what is embedded", "For SEO ranking", "Browsers block untitled iframes", "To show a tooltip", "The title names the embedded content accessibly."),
+     techQ("What does the sandbox attribute do?", "Restricts what the embedded page can do", "Makes the iframe invisible", "Speeds up loading", "Adds a border", "Sandboxed frames lose scripts, forms and popups unless allowed."),
+     techQ("Which sandbox combination is dangerous?", "allow-scripts together with allow-same-origin", "allow-forms alone", "An empty sandbox", "allow-popups alone", "Together they let the frame remove its own sandbox."),
+     techQ("Why lazy-load iframes?", "They are heavy; defer until near the viewport", "To hide them from bots", "Iframes cannot load eagerly", "For animation effects", "Embeds often outweigh the page itself.")]),
+
+  techTopic("favicons-and-web-app-basics", "Favicons, Manifest & Theme Colour", "Meta, SEO & Embedding", 24, 9,
+    "Icons for tabs and home screens, the web app manifest, and theme-color.",
+    ["Favicons identify your site in tabs, bookmarks and home screens. Modern setups use an SVG icon plus PNG fallbacks and an apple-touch-icon. A manifest.json describes an installable web app (name, icons, colours), linked with rel=\"manifest\"; theme-color tints browser chrome.",
+     "A missing favicon looks unfinished in every tab, and installable apps need manifest icons at 192px and 512px. Small files, large polish.",
+     "Provide favicon.ico or SVG, a 180px apple-touch-icon, manifest with 192/512 icons (one maskable), and a theme-color matching your brand. Keep icon artwork simple at tiny sizes.",
+     `<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="icon" href="/favicon.ico" sizes="32x32" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="manifest" href="/manifest.json" />
+<meta name="theme-color" content="#0b1f3a" />`],
+    ["Write the icon and manifest links for a site with an SVG favicon and navy theme colour.",
+     `<head>
+  <!-- icons + manifest + theme -->
+</head>`],
+    [[["Icons", ["SVG favicon + ICO fallback", "apple-touch-icon 180px", "Simple artwork reads at 16px"]],
+      ["Installable app", ["manifest.json: name, icons, colours", "192px + 512px icons, one maskable", "theme-color tints browser UI"]]],
+     `<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<meta name="theme-color" content="#0b1f3a" />`],
+    [techQ("What does theme-color do?", "Tints the browser chrome to match your brand", "Sets the page background", "Enables dark mode", "Colours the favicon", "Mobile browsers colour their UI bar with it."),
+     techQ("Which file describes an installable web app?", "manifest.json linked with rel=\"manifest\"", "robots.txt", "sitemap.xml", "favicon.ico", "The manifest carries name, icons and display settings."),
+     techQ("Why include a maskable icon?", "So Android can crop it into shapes without cutting the logo", "For print quality", "To animate the icon", "For older browsers", "Maskable icons keep safe padding for adaptive shapes."),
+     techQ("Best favicon format for modern browsers?", "SVG, with ICO/PNG fallback", "BMP", "TIFF", "PDF", "SVG scales crisply; fallbacks cover older browsers.")]),
+
+  // ---- Module 8: Interactive & Best Practices (draft) ------------------------
+  techTopic("canvas-basics", "Canvas Basics", "Interactive HTML & Best Practices", 25, 12,
+    "The canvas element: a bitmap you draw on with JavaScript — charts, games and effects.",
+    ["<canvas> is a drawable bitmap surface. HTML provides the element with width/height; JavaScript gets a 2D context and draws shapes, text and images pixel by pixel. Fallback content inside the element serves browsers without canvas support.",
+     "Charts, games, image editors and effects need free-form drawing that DOM elements cannot do efficiently. Canvas is the standard escape hatch — with accessibility duties attached.",
+     "Set width/height attributes (not just CSS) to define the drawing surface, draw via getContext('2d'), and provide fallback text plus an accessible description, since canvas pixels are invisible to screen readers.",
+     `<canvas id="chart" width="400" height="200">
+  Bar chart showing signups doubling in June.
+</canvas>
+<script>
+  const ctx = document.getElementById('chart').getContext('2d');
+  ctx.fillStyle = '#0ea5a4';
+  ctx.fillRect(20, 60, 60, 120);
+  ctx.fillRect(110, 20, 60, 160);
+</script>`],
+    ["Create a 300x150 canvas with fallback text and draw two rectangles of different heights.",
+     `<canvas id="c" width="300" height="150">Fallback text</canvas>`],
+    [[["Setup", ["width/height attributes = drawing surface", "CSS size can differ — watch distortion", "Fallback content inside the element"]],
+      ["Drawing", ["getContext('2d') then fillRect, arc, fillText", "Pixels are not accessible — describe the result", "Redraw on resize for crispness"]]],
+     `<canvas width="400" height="200"></canvas>`],
+    [techQ("What defines a canvas drawing surface size?", "Its width and height attributes", "CSS alone", "The parent element", "The browser window", "Attributes set the bitmap; CSS only stretches it."),
+     techQ("Why does canvas need fallback content?", "Pixels are invisible to screen readers and old browsers", "For SEO keywords", "To enable printing", "Canvas requires text to render", "Fallback describes the graphic accessibly."),
+     techQ("How do you start drawing in 2D?", "canvas.getContext('2d')", "canvas.draw()", "new Canvas2D()", "ctx = canvas.context", "The 2D context provides all drawing methods."),
+     techQ("Canvas vs SVG for a data chart with labels?", "SVG keeps text selectable and accessible; canvas suits many pixels", "Canvas is always better", "SVG cannot draw charts", "They are identical", "DOM-based SVG exposes structure; canvas is a bitmap.")]),
+
+  techTopic("svg-basics", "Inline SVG Basics", "Interactive HTML & Best Practices", 26, 12,
+    "Vector graphics in markup: paths, shapes, viewBox scaling and accessible icons.",
+    ["Inline <svg> embeds vector graphics directly in HTML: shapes like circle, rect and path drawn from coordinates, scaled by viewBox to any size without blur. SVG can be styled with CSS, scripted, and given titles for accessibility.",
+     "Icons and logos as SVG stay sharp on every screen and weigh almost nothing. Inline SVG inherits currentColor, so one icon file fits every theme.",
+     "Set a viewBox (for example 0 0 24 24) and let CSS control display size. Use fill=\"currentColor\" for themeable icons, add role=\"img\" with a title for meaningful graphics, and aria-hidden for decorative ones.",
+     `<svg viewBox="0 0 24 24" width="24" height="24" role="img" aria-label="Checkmark">
+  <path d="M4 12l5 5L20 6" fill="none" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" />
+</svg>
+<svg viewBox="0 0 100 100" aria-hidden="true">
+  <circle cx="50" cy="50" r="40" fill="#2dd4bf" />
+</svg>`],
+    ["Draw a simple SVG icon (circle plus a path) that uses currentColor and has an accessible label.",
+     `<svg viewBox="0 0 24 24"><!-- icon --></svg>`],
+    [[["Scaling", ["viewBox = coordinate system", "CSS controls display size", "Vector = sharp at any size"]],
+      ["Icons", ["fill/stroke currentColor for theming", "Meaningful: role=\"img\" + label", "Decorative: aria-hidden=\"true\""]]],
+     `<svg viewBox="0 0 24 24">
+  <circle cx="12" cy="12" r="10" />
+</svg>`],
+    [techQ("What does viewBox do?", "Defines the coordinate system that scales to the display size", "Adds a border box", "Crops the page", "Sets the file size", "ViewBox maps internal units to rendered pixels."),
+     techQ("Why use fill=\"currentColor\" on icons?", "The icon inherits the surrounding text colour", "It animates the icon", "It reduces file size to zero", "Browsers require it", "One icon adapts to every theme automatically."),
+     techQ("How do you hide a decorative SVG from screen readers?", "aria-hidden=\"true\"", "display:none on the path", "Remove the viewBox", "Set width to 0", "Aria-hidden removes it from the accessibility tree."),
+     techQ("SVG is best described as…", "Vector shapes described in markup", "A compressed photo format", "A video codec", "A font format only", "SVG is XML-style markup for vector graphics.")]),
+
+  techTopic("web-storage-and-apis", "Web Storage & HTML APIs", "Interactive HTML & Best Practices", 27, 12,
+    "localStorage, sessionStorage, geolocation, drag-and-drop and other browser APIs reached from HTML.",
+    ["Modern browsers expose APIs pages can use: localStorage/sessionStorage persist key-value data, the Geolocation API asks permission for position, drag-and-drop and file APIs handle uploads, and details/dialog/notification APIs build native-feeling UI.",
+     "Storage powers themes, drafts and offline preferences without a server. Permission-based APIs like geolocation must be requested thoughtfully — users deny prompts they do not understand.",
+     "Store strings only (JSON.stringify objects), keep secrets out of localStorage (any script on the page can read it), and always handle denial/errors for permission APIs. Feature-detect before use.",
+     `<script>
+  localStorage.setItem('theme', 'dark');
+  const theme = localStorage.getItem('theme');
+  sessionStorage.setItem('draft', JSON.stringify({ title: 'Hello' }));
+  if ('geolocation' in navigator) {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => console.log(pos.coords.latitude),
+      () => console.log('Location denied'));
+  }
+</script>`],
+    ["Save a theme preference in localStorage, read it back, and store a draft object as JSON in sessionStorage.",
+     `<script>
+  // storage practice
+</script>`],
+    [[["Storage", ["localStorage persists across visits", "sessionStorage clears with the tab", "Strings only — JSON for objects", "Never store secrets or tokens carelessly"]],
+      ["Permission APIs", ["Geolocation, notifications, camera ask first", "Always handle denial", "Feature-detect: if ('geolocation' in navigator)"]]],
+     `localStorage.setItem('theme', 'dark');
+const theme = localStorage.getItem('theme');`],
+    [techQ("How do localStorage and sessionStorage differ?", "Local persists; session clears when the tab closes", "Local is encrypted", "Session stores more data", "Local is per-tab", "Lifetime is the key difference."),
+     techQ("What type of values can web storage hold?", "Strings only — serialise objects with JSON", "Any JavaScript value", "Only numbers", "Files and blobs", "Storage is a string key-value store."),
+     techQ("Why keep secrets out of localStorage?", "Any script running on the page can read it", "It is too slow", "It deletes data hourly", "Browsers encrypt it badly", "XSS or a rogue script exposes stored secrets."),
+     techQ("What must you handle with the Geolocation API?", "The user denying permission", "Automatic approval", "GPS hardware errors only", "Nothing, it always works", "Denial is common; design a fallback path.")]),
+
+  techTopic("html-best-practices", "Best Practices: Performance & Security", "Interactive HTML & Best Practices", 28, 14,
+    "Valid, semantic, fast and safe HTML: resource hints, script loading, escaping and content security.",
+    ["Professional HTML is valid, semantic and lean: scripts deferred so they do not block rendering, images sized and lazy, resource hints (preconnect, preload) for critical assets, and user content always escaped so it cannot inject markup. Inline event handlers and javascript: URLs are avoided.",
+     "Performance and security start in the markup. One unescaped comment field is an XSS hole; one render-blocking script delays every visitor. Habits formed here protect every project after.",
+     "Put scripts at the end or use defer, preconnect to font/API origins, and never insert untrusted strings as HTML — use textContent. Validate your markup, keep heading order clean, and test with keyboard only.",
+     `<head>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <img src="hero.jpg" alt="Team at work" width="1200" height="630" />
+  <p id="comment"></p>
+  <script>
+    // Safe: user text as text, never as HTML
+    document.getElementById('comment').textContent = userInput;
+  </script>
+</body>`],
+    ["Audit a page: move scripts to defer, add preconnect, size the hero image, and render a user comment with textContent.",
+     `<!-- audited page skeleton -->`],
+    [[["Performance", ["defer scripts, never block rendering", "Size + lazy-load images", "preconnect/preload critical origins"]],
+      ["Security", ["Escape user content; textContent over innerHTML", "No inline handlers or javascript: URLs", "Validate markup; test keyboard-only"]]],
+     `<script src="/app.js" defer></script>
+<link rel="preconnect" href="https://api.example.com" />`],
+    [techQ("What does the defer attribute do?", "Downloads the script in parallel and runs it after parsing", "Blocks rendering until loaded", "Runs the script twice", "Defers it to the next page", "Defer keeps parsing unblocked and preserves order."),
+     techQ("Why is innerHTML with user input dangerous?", "It can inject markup and scripts — XSS", "It is slower than textContent", "It breaks CSS", "It deletes the element", "Unescaped input becomes live HTML; use textContent."),
+     techQ("What does rel=\"preconnect\" help with?", "Opening connections to important origins early", "Preloading every image", "Caching HTML", "Blocking trackers", "Early DNS/TLS setup speeds critical resources."),
+     techQ("Which is a professional HTML habit?", "Valid semantic markup tested with a keyboard", "Divs for everything", "Inline styles everywhere", "Tables for layout", "Semantics plus keyboard testing catches most issues.")]),
+];
+
+// Phase 5 flow: Video -> Practice -> Exam -> Cheat Sheet -> Revision.
+// First-module topics ship with one code task + one Bug Lab task each, and
+// exam questions carry a topicTag + video timestamp for fail feedback.
+// checkContains stays server-side; learner payloads strip it.
+const HTML_PRACTICE_SEED = {
+  "html-document-structure": [
+    { id: "pt_doc_code", type: "code", title: "Build the skeleton",
+      prompt: "Write a complete HTML document: doctype, html with lang, head with title, and a body with an h1.",
+      starterCode: "<!-- start here -->",
+      checkContains: ["<!doctype html", "<html", "lang=", "<head", "<title", "<body", "<h1"],
+      hint: "Order matters: doctype, html, head (title inside), then body with your heading." },
+    { id: "pt_doc_bug", type: "bug", title: "Bug Lab: broken skeleton",
+      prompt: "Fix this page: the title is in the body, the heading is in the head, and a closing tag is missing.",
+      starterCode: "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<h1>Welcome</h1>\n</head>\n<body>\n<title>My Page</title>\n<p>Hello</p>\n</body>",
+      checkContains: ["<head", "<title", "</title>", "<body", "<h1", "</html>"],
+      hint: "Title belongs in head, visible heading in body, and close the html element." },
+  ],
+  "doctype-and-root-element": [
+    { id: "pt_doctype_code", type: "code", title: "Declare it right",
+      prompt: "Start a Bangla page: doctype first, html lang=\"bn\", head with charset and title, body with a paragraph.",
+      starterCode: "<!-- start here -->",
+      checkContains: ["<!doctype html", "lang=\"bn\"", "charset", "<title", "<p"],
+      hint: "Doctype is line one; lang goes on the html element." },
+    { id: "pt_doctype_bug", type: "bug", title: "Bug Lab: quirks mode",
+      prompt: "This page renders in quirks mode and screen readers use the wrong language. Fix both.",
+      starterCode: "<html>\n<head><title>Page</title></head>\n<body><p>Hello</p></body>\n</html>",
+      checkContains: ["<!doctype html", "lang="],
+      hint: "Add the doctype before html and a lang attribute on html." },
+  ],
+  "head-element-and-metadata": [
+    { id: "pt_head_code", type: "code", title: "A proper head",
+      prompt: "Write a head with charset first, viewport, title, meta description and a stylesheet link.",
+      starterCode: "<head>\n  <!-- metadata here -->\n</head>",
+      checkContains: ["charset", "viewport", "<title", "description", "stylesheet"],
+      hint: "Charset first, then viewport, title, description, stylesheet." },
+    { id: "pt_head_bug", type: "bug", title: "Bug Lab: tiny on phones",
+      prompt: "This page shrinks on phones and Bangla text garbles. Add the two missing meta tags.",
+      starterCode: "<head>\n<title>আমার সাইট</title>\n</head>",
+      checkContains: ["charset=\"utf-8\"", "viewport", "width=device-width"],
+      hint: "You need charset UTF-8 and the viewport meta." },
+  ],
+  "body-and-content-flow": [
+    { id: "pt_flow_code", type: "code", title: "Block and inline",
+      prompt: "Write a div containing a heading and a paragraph with a strong word and a link inside it.",
+      starterCode: "<body>\n  <!-- content here -->\n</body>",
+      checkContains: ["<div", "<h1", "<p", "<strong", "<a href"],
+      hint: "Div and p are blocks; strong and a flow inline inside the paragraph." },
+    { id: "pt_flow_bug", type: "bug", title: "Bug Lab: crossed tags",
+      prompt: "Fix the nesting: tags must close in mirror order (last opened, first closed).",
+      starterCode: "<p><strong>Important text</p></strong>",
+      checkContains: ["<p><strong>", "</strong></p>"],
+      hint: "Strong opened inside p, so strong must close before p." },
+  ],
+};
+const HTML_QUESTION_TAGS = {
+  "html-document-structure": [["HTML basics", 15], ["Document body", 60], ["Root element", 45], ["Head metadata", 90], ["Language attribute", 120], ["Elements and tags", 30]],
+  "doctype-and-root-element": [["Quirks mode", 20], ["Doctype placement", 10], ["Language attribute", 50], ["Text direction", 80], ["Doctype declaration", 15]],
+  "head-element-and-metadata": [["Charset", 20], ["Viewport", 55], ["Page title", 80], ["Meta description", 110], ["Head vs body", 40]],
+  "body-and-content-flow": [["Nesting", 25], ["Attributes", 60], ["Block vs inline", 90], ["Comments", 120], ["Void elements", 140]],
+};
+for (const topic of HTML_SEED_TOPICS) {
+  if (HTML_PRACTICE_SEED[topic.slug]) topic.practiceTasks = HTML_PRACTICE_SEED[topic.slug];
+  const tags = HTML_QUESTION_TAGS[topic.slug];
+  topic.exam.questions.forEach((question, i) => {
+    const tag = tags && tags[i];
+    question.topicTag = tag ? tag[0] : topic.moduleTitle;
+    question.videoTimestampSec = tag ? tag[1] : 0;
+  });
+}
+
+const HTML_SEED_PROJECTS = [
+  { id: "tp_html_mini_foundations", trackSlug: "html", moduleTitle: "Document Foundations",
+    kind: "mini", title: "Mini Project: Personal Profile Page",
+    brief: "Build a one-page profile site with a correct document skeleton: doctype, lang, full head metadata, headings, paragraphs, a list and a link.",
+    requirements: ["Valid HTML document structure with doctype and lang", "Head with charset, viewport, title and description", "One h1, section headings and paragraphs", "A list and at least one working link"],
+    status: "published", createdAt: "2026-12-30T00:00:00.000Z", updatedAt: "2026-12-30T00:00:00.000Z", createdBy: "seed", updatedBy: "seed" },
+  { id: "tp_html_final", trackSlug: "html", moduleTitle: null,
+    kind: "final", title: "Final Project: Multi-Page HTML Website",
+    brief: "Build and deploy a complete multi-page website in pure HTML: home, about and contact pages with navigation, images with alt text, a data table and an accessible form.",
+    requirements: ["At least 3 linked pages with shared navigation", "Semantic landmarks (header, nav, main, footer)", "Images with alt text and dimensions", "One accessible form with labels and validation", "Live URL and GitHub repository"],
+    status: "published", createdAt: "2026-12-30T00:00:00.000Z", updatedAt: "2026-12-30T00:00:00.000Z", createdBy: "seed", updatedBy: "seed" },
+];
+
+// ----------------------------------------------------------------------------
 // 3. SEED DATA — fresh demo content. Used in demo mode, and inserted into
 //    MongoDB on first boot when the users collection is empty.
 // ----------------------------------------------------------------------------
@@ -2087,11 +2982,23 @@ function seedData() {
     },
   ];
 
+  // Phase 5 user fields (additive): tech progress, revisions, device sessions.
+  for (const u of users) {
+    u.techProgress = u.techProgress || {};
+    u.techRevisions = u.techRevisions || [];
+    u.sessions = u.sessions || [];
+  }
   return {
     users, posts, comments, notifications, stories, groups, messages,
     mistakes, mentorRequests,
     reels, reelComments, liveSessions, liveMessages, mentorChats,
     interviewSessions, assessments, certificates,
+    // Deep copies so demo-mode panel edits never mutate the seed constants.
+    techTracks: JSON.parse(JSON.stringify([HTML_SEED_TRACK])),
+    techTopics: JSON.parse(JSON.stringify(HTML_SEED_TOPICS)),
+    techProjects: JSON.parse(JSON.stringify(HTML_SEED_PROJECTS)),
+    techProjectSubmissions: [], techDoubts: [],
+    techExamAttempts: [], auditLog: [],
   };
 }
 
@@ -2103,7 +3010,9 @@ function seedData() {
 const COLLECTIONS = ["users", "posts", "comments", "notifications",
   "stories", "groups", "messages", "mistakes", "mentorRequests",
   "reels", "reelComments", "liveSessions", "liveMessages", "mentorChats",
-  "interviewSessions", "assessments", "certificates"];
+  "interviewSessions", "assessments", "certificates",
+  "techTracks", "techTopics", "techProjects", "techProjectSubmissions",
+  "techDoubts", "techExamAttempts", "auditLog"];
 let db = Object.fromEntries(COLLECTIONS.map((name) => [name, []]));
 let mongoCollections = null;
 
@@ -2187,6 +3096,20 @@ async function initData() {
         console.log(`[${CONFIG.name}] MongoDB upgraded to Phase ${phase} collections.`);
       }
     }
+    // Phase 5 upgrade: seed technology content ONCE, only when both content
+    // collections are empty. After that the panel owns the content — reboots
+    // never overwrite admin/moderator edits.
+    if (db.techTracks.length === 0 && db.techTopics.length === 0) {
+      db.techTracks = seed.techTracks;
+      db.techTopics = seed.techTopics;
+      if (db.techProjects.length === 0) db.techProjects = seed.techProjects;
+      for (const name of ["techTracks", "techTopics", "techProjects"]) {
+        if (db[name].length) {
+          await mongoCollections[name].insertMany(db[name].map((d) => ({ ...d, _id: d.id })));
+        }
+      }
+      console.log(`[${CONFIG.name}] MongoDB upgraded to Phase 5 technology content.`);
+    }
     // Backfill fields newer phases rely on (only fills what is missing,
     // never overwrites real user data). The demo certificate code is also
     // attached to Maya's seeded CSS Layout skill when Phase 3 was just
@@ -2213,6 +3136,10 @@ async function initData() {
         changed = true;
       }
       fill("pushSubscriptions", []);
+      // Phase 5 backfill (additive only).
+      fill("techProgress", {});
+      fill("techRevisions", []);
+      fill("sessions", []);
       if (upgraded && seeded) {
         for (const seededSkill of seeded.verifiedSkills || []) {
           const mine = (u.verifiedSkills || []).find((s) => s.name === seededSkill.name);
@@ -2276,14 +3203,28 @@ const app = express();
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
-// Simple security headers on every response (no extra dependency needed).
-app.use((_req, res, next) => {
+// Security headers on every response (no extra dependency needed). This is
+// an API: nothing here should be framed or load subresources. The cheat-sheet
+// PDF route relaxes framing for the trusted client origin only.
+app.use((req, res, next) => {
   res.set({
     "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "SAMEORIGIN",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy":
+      "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
   });
+  if (IS_PRODUCTION || req.secure) {
+    res.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  // Sensitive responses must never be cached by browsers or proxies.
+  if (req.path.startsWith("/api/auth") || req.path.startsWith("/api/cheatsheets") ||
+      req.path.includes("/exam/") || req.path.includes("/cheatsheet") ||
+      req.path.startsWith("/api/tech-revision") ||
+      req.path.startsWith("/api/admin")) {
+    res.set("Cache-Control", "no-store");
+  }
   next();
 });
 
@@ -2410,16 +3351,73 @@ async function notify(userId, actor, type, text) {
   await persist("notifications", n);
 }
 
-const signToken = (u) =>
-  jwt.sign({ sub: u.id, role: u.role }, JWT_SECRET, { expiresIn: "7d" });
+const signToken = (u, sid = null) =>
+  jwt.sign({ sub: u.id, role: u.role, ...(sid ? { sid } : {}) },
+    JWT_SECRET, { expiresIn: "7d" });
+
+// Phase 5 device sessions: each login creates a session record on the user;
+// the JWT carries its id (sid). Normal accounts keep at most
+// SESSION_DEVICE_LIMIT active devices — a new login beyond the limit revokes
+// the oldest session. The shared demo account is exempt so visitors never
+// lock each other out. Old tokens without sid stay valid (backward compat).
+function createSession(user, req) {
+  user.sessions = Array.isArray(user.sessions) ? user.sessions : [];
+  const deviceId = clean(req.body?.deviceId, 128);
+  const deviceName = clean(req.body?.deviceName, 80) || "Web browser";
+  const now = new Date().toISOString();
+  const ip = req.ip || req.socket?.remoteAddress || "";
+  let session = deviceId
+    ? user.sessions.find((s) => s.deviceId && s.deviceId === deviceId)
+    : null;
+  if (session) {
+    session.deviceName = deviceName;
+    session.lastSeenAt = now;
+    session.ip = ip;
+    // Most-recently-used order: move to the end.
+    user.sessions = user.sessions.filter((s) => s.id !== session.id);
+    user.sessions.push(session);
+  } else {
+    session = {
+      id: `ses_${randomUUID()}`, deviceId, deviceName,
+      createdAt: now, lastSeenAt: now, ip,
+    };
+    user.sessions.push(session);
+  }
+  if (user.id !== "u_maya") {
+    while (user.sessions.length > SESSION_DEVICE_LIMIT) user.sessions.shift();
+  }
+  return session;
+}
+async function issueAuth(req, res, user, status = 200) {
+  const session = createSession(user, req);
+  await persist("users", user);
+  res.set("Cache-Control", "no-store");
+  res.status(status).json({
+    token: signToken(user, session.id),
+    user: publicUser(user),
+    sessionId: session.id,
+  });
+}
 
 function readViewer(req) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  req.sessionId = null;
   if (!token) return null;
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    return byId(db.users, payload.sub) || null;
+    const user = byId(db.users, payload.sub) || null;
+    if (!user) return null;
+    if (payload.sid) {
+      const session = (user.sessions || []).find((s) => s.id === payload.sid);
+      if (!session) return null; // revoked / device limit / logged out
+      req.sessionId = payload.sid;
+      const last = new Date(session.lastSeenAt || 0).getTime();
+      if (Date.now() - last > 5 * 60 * 1000) {
+        session.lastSeenAt = new Date().toISOString();
+      }
+    }
+    return user;
   } catch { return null; }
 }
 function optionalAuth(req, _res, next) { req.user = readViewer(req); next(); }
@@ -2431,6 +3429,14 @@ function requireAuth(req, res, next) {
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== "admin") {
     return res.status(403).json({ error: "Admin access required" });
+  }
+  next();
+}
+// Content panel staff: admins and moderators manage learning content.
+// Roles, users, security and the audit log stay admin-only.
+function requireContentStaff(req, res, next) {
+  if (!req.user || !["admin", "moderator"].includes(req.user.role)) {
+    return res.status(403).json({ error: "Admin or moderator access required" });
   }
   next();
 }
@@ -2949,11 +3955,523 @@ const isHttpUrl = (v) => {
   } catch { return false; }
 };
 
+
+// ---- Phase 5: Technology tracks, exams, cheat sheets, projects, doubts ------
+// Content is DB-backed (techTracks/techTopics/techProjects collections) and
+// edited by admins/moderators in the panel; the HTML seed only fills empty
+// collections on first boot/upgrade and never overwrites panel edits.
+// Learner flow per topic: Video -> Practice -> Exam -> Cheat Sheet -> Revision.
+const TECH_EXAM_PASS_DEFAULT = 70;
+const TECH_EXAM_COOLDOWN_MS = 15 * 60 * 1000; // learner-friendly retry wait
+const TECH_EXAM_XP = 50;
+const TECH_REVISION_DAYS = [1, 3, 7, 30];
+
+function makeRateLimit({ windowMs = 15 * 60 * 1000, max = 60, message } = {}) {
+  const hits = new Map(); // key -> { count, resetAt }
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 2000) {
+      for (const [key, entry] of hits) if (entry.resetAt <= now) hits.delete(key);
+    }
+    const key = req.user ? `u:${req.user.id}` : `ip:${req.ip || req.socket?.remoteAddress || "unknown"}`;
+    let entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(key, entry);
+    }
+    entry.count += 1;
+    res.set({
+      "RateLimit-Limit": String(max),
+      "RateLimit-Remaining": String(Math.max(0, max - entry.count)),
+      "RateLimit-Reset": String(Math.ceil((entry.resetAt - now) / 1000)),
+    });
+    if (entry.count > max) {
+      res.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.status(429).json({
+        error: message || "Too many requests. Please wait a few minutes and try again.",
+      });
+    }
+    next();
+  };
+}
+const examRateLimit = makeRateLimit({ max: 60, message: "Too many exam requests. Please wait a few minutes and try again." });
+const cheatSheetRateLimit = makeRateLimit({ max: 60, message: "Too many cheat-sheet requests. Please wait a few minutes and try again." });
+const cheatSheetTokenRateLimit = makeRateLimit({ max: 30, message: "Too many cheat-sheet downloads requested. Please wait a few minutes and try again." });
+const doubtRateLimit = makeRateLimit({ max: 30, message: "Too many doubts posted. Please wait a few minutes and try again." });
+const noStore = (res) => res.set("Cache-Control", "no-store");
+
+async function addAudit(req, user, action, topicSlug = null) {
+  const entry = {
+    id: `au_${randomUUID()}`,
+    userId: user ? user.id : null,
+    userName: user ? user.name : "",
+    email: user ? user.email : "",
+    action, topicSlug: topicSlug || null,
+    ip: (req && (req.ip || req.socket?.remoteAddress)) || "",
+    createdAt: new Date().toISOString(),
+  };
+  db.auditLog.push(entry);
+  if (db.auditLog.length > 1000) db.auditLog.splice(0, db.auditLog.length - 1000);
+  await persist("auditLog", entry);
+  return entry;
+}
+
+// -- Content lookups -----------------------------------------------------------
+const techTracksSorted = () =>
+  [...db.techTracks].sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
+const techTopicBySlug = (slug) => db.techTopics.find((t) => t.slug === slug) || null;
+const topicsOfTrack = (trackSlug, { publishedOnly = false } = {}) =>
+  db.techTopics
+    .filter((t) => t.trackSlug === trackSlug && (!publishedOnly || t.status === "published"))
+    .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
+const videoOf = (topic) => {
+  const youtubeId = topic.videoUrl ? parseYouTubeUrl(topic.videoUrl) || "" : "";
+  return { hasVideo: Boolean(youtubeId), youtubeId };
+};
+
+function techProgressEntry(user, slug, create = false) {
+  if (!user) return null;
+  user.techProgress = user.techProgress || {};
+  if (!user.techProgress[slug] && create) {
+    user.techProgress[slug] = {
+      watchedPercent: 0, videoCompleted: false, practiceDone: {},
+      examPassed: false, bestScore: null, attempts: 0,
+      cooldownUntil: null, passedAt: null, xpAwarded: false,
+    };
+  }
+  return user.techProgress[slug] || null;
+}
+const practiceTasksOf = (topic) => (Array.isArray(topic.practiceTasks) ? topic.practiceTasks : []);
+function practiceState(user, topic) {
+  const tasks = practiceTasksOf(topic);
+  const entry = user ? techProgressEntry(user, topic.slug) : null;
+  const done = (entry && entry.practiceDone) || {};
+  const doneCount = tasks.filter((t) => done[t.id]).length;
+  return {
+    practiceDone: done, practiceTotal: tasks.length,
+    practiceDoneCount: doneCount,
+    practiceCompleted: tasks.length === 0 || doneCount >= tasks.length,
+  };
+}
+// Sequential unlock over PUBLISHED topics: first is current, each next
+// unlocks when the previous is passed. Passed stays passed.
+function techStatusFor(user, publishedTopics, index) {
+  const entry = user ? techProgressEntry(user, publishedTopics[index].slug) : null;
+  if (entry && entry.examPassed) return "passed";
+  if (index === 0) return "current";
+  const prev = user ? techProgressEntry(user, publishedTopics[index - 1].slug) : null;
+  return prev && prev.examPassed ? "current" : "locked";
+}
+function techProgressPayload(user, topic, status) {
+  const entry = user ? techProgressEntry(user, topic.slug) : null;
+  const practice = practiceState(user, topic);
+  const cooldownUntil = entry && entry.cooldownUntil &&
+    new Date(entry.cooldownUntil).getTime() > Date.now() ? entry.cooldownUntil : null;
+  return {
+    status,
+    watchedPercent: entry ? entry.watchedPercent || 0 : 0,
+    videoCompleted: Boolean(entry && entry.videoCompleted),
+    practiceDone: practice.practiceDone,
+    practiceTotal: practice.practiceTotal,
+    practiceDoneCount: practice.practiceDoneCount,
+    practiceCompleted: practice.practiceCompleted,
+    examPassed: Boolean(entry && entry.examPassed),
+    bestScore: entry && entry.bestScore !== undefined ? entry.bestScore : null,
+    attempts: entry ? entry.attempts || 0 : 0,
+    cooldownUntil,
+    cheatSheetUnlocked: Boolean(entry && entry.examPassed),
+    passedAt: entry ? entry.passedAt || null : null,
+  };
+}
+// Resolve a learner topic request: 404 unknown, 403 draft or locked.
+function resolveLearnerTopic(req, res) {
+  const trackSlug = clean(req.params.trackSlug || "html", 60).toLowerCase();
+  const slug = clean(req.params.slug, 120).toLowerCase();
+  const topic = techTopicBySlug(slug);
+  if (!topic || topic.trackSlug !== trackSlug) {
+    res.status(404).json({ error: "Topic not found" });
+    return null;
+  }
+  if (topic.status !== "published") {
+    res.status(403).json({ error: "This topic is not published yet" });
+    return null;
+  }
+  const published = topicsOfTrack(trackSlug, { publishedOnly: true });
+  const index = published.findIndex((t) => t.slug === slug);
+  const status = techStatusFor(req.user, published, index);
+  if (status === "locked") {
+    res.status(403).json({
+      error: "This topic is locked. Pass the previous topic first.",
+      status: "locked",
+    });
+    return null;
+  }
+  return { topic, published, index, status, trackSlug };
+}
+
+// -- Mistakes from wrong exam/revision answers (existing notebook) ------------
+async function saveTechMistakes(user, topic, wrongResults) {
+  for (const r of wrongResults) {
+    const exists = db.mistakes.some(
+      (m) => m.userId === user.id && m.question === r.q && !m.mastered);
+    if (exists) continue;
+    const mistakeObj = {
+      id: `mk_${randomUUID()}`, userId: user.id,
+      conceptSlug: topic.slug, conceptTitle: topic.title,
+      question: r.q,
+      chosen: r.chosenText || "",
+      correctAnswer: r.answerText || "",
+      explanation: r.explain || "",
+      mastered: false, manual: false, createdAt: new Date().toISOString(),
+    };
+    db.mistakes.unshift(mistakeObj);
+    await persist("mistakes", mistakeObj);
+  }
+}
+function weakAreasFrom(wrongResults) {
+  const byTag = new Map();
+  for (const r of wrongResults) {
+    const tag = r.topicTag || "General";
+    const entry = byTag.get(tag) || { tag, count: 0, videoTimestampSec: r.videoTimestampSec || 0 };
+    entry.count += 1;
+    if (!entry.videoTimestampSec && r.videoTimestampSec) entry.videoTimestampSec = r.videoTimestampSec;
+    byTag.set(tag, entry);
+  }
+  return [...byTag.values()].sort((a, b) => b.count - a.count);
+}
+
+// -- Revision scheduling --------------------------------------------------------
+function scheduleTechRevision(user, topicSlug) {
+  user.techRevisions = user.techRevisions || [];
+  if (user.techRevisions.some((r) => r.topicSlug === topicSlug)) return null;
+  const revision = {
+    topicSlug, stage: 1,
+    dueAt: new Date(Date.now() + TECH_REVISION_DAYS[0] * 86400e3).toISOString(),
+    lastResult: null,
+  };
+  user.techRevisions.push(revision);
+  return revision;
+}
+
+// -- Certificate: all published topics passed AND (if a published final
+// project exists) that project approved. Issued once, verify page reuses it. --
+async function maybeIssueTechCertificate(user, trackSlug) {
+  const track = db.techTracks.find((t) => t.slug === trackSlug);
+  const skillName = `${track ? track.name : trackSlug.toUpperCase()} — Complete Track`;
+  const existing = db.certificates.find(
+    (c) => c.userId === user.id && c.skillName === skillName);
+  if (existing) return existing;
+  const published = topicsOfTrack(trackSlug, { publishedOnly: true });
+  if (!published.length) return null;
+  const allPassed = published.every((t) => {
+    const entry = techProgressEntry(user, t.slug);
+    return entry && entry.examPassed;
+  });
+  if (!allPassed) return null;
+  const finalProject = db.techProjects.find(
+    (p) => p.trackSlug === trackSlug && p.kind === "final" && p.status === "published");
+  if (finalProject) {
+    const approved = db.techProjectSubmissions.some(
+      (s) => s.userId === user.id && s.projectId === finalProject.id && s.state === "approved");
+    if (!approved) return null;
+  }
+  const scores = published.map((t) => techProgressEntry(user, t.slug)?.bestScore || 0);
+  const score = Math.round(scores.reduce((a, b) => a + b, 0) / scores.length);
+  const certObj = {
+    id: `cert_${randomUUID()}`, code: newCertificateCode(),
+    userId: user.id, skillName, score, level: 1,
+    issuedAt: new Date().toISOString(),
+    projectTitle: finalProject ? finalProject.title : "",
+    projectLiveUrl: "", projectGithubUrl: "",
+  };
+  db.certificates.unshift(certObj);
+  await persist("certificates", certObj);
+  user.verifiedSkills = user.verifiedSkills || [];
+  const idx = user.verifiedSkills.findIndex((s) => s.name === skillName);
+  const record = {
+    name: skillName, score, conceptSlug: null, verified: true,
+    verifiedAt: certObj.issuedAt, certificateCode: certObj.code,
+  };
+  if (idx >= 0) user.verifiedSkills[idx] = record;
+  else user.verifiedSkills.push(record);
+  await notify(user.id, null, "certificate",
+    `You completed the ${skillName} — certificate ${certObj.code} is ready to share 🎉`);
+  return certObj;
+}
+
+// -- Cheat-sheet verify code (deterministic per learner+topic) -----------------
+function cheatSheetVerifyCode(user, topic) {
+  const digest = createHmac("sha256", CONTENT_TOKEN_SECRET)
+    .update(`cheatsheet:${user.id}:${topic.slug}`).digest("hex").toUpperCase();
+  return `KV-CS-${digest.slice(0, 4)}-${digest.slice(4, 8)}`;
+}
+
+// -- Hand-rolled watermarked PDF (no dependencies) ------------------------------
+const pdfEscape = (text) => String(text || "")
+  .replace(/[^\x20-\x7E]/g, "-")
+  .replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+function wrapPdfLine(text, maxChars) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  if (!words.length) return [""];
+  const lines = [];
+  let line = "";
+  for (const word of words) {
+    if (word.length > maxChars) {
+      if (line) { lines.push(line); line = ""; }
+      for (let i = 0; i < word.length; i += maxChars) lines.push(word.slice(i, i + maxChars));
+      continue;
+    }
+    if (line && line.length + 1 + word.length > maxChars) { lines.push(line); line = word; }
+    else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function buildCheatSheetPdf({ topic, user, verifyCode, dateStr }) {
+  const sheet = topic.cheatSheet || { sections: [], code: "" };
+  const rows = []; // { text, size, bold, gap }
+  rows.push({ text: `${topic.title} - Cheat Sheet`, size: 18, bold: true, gap: 10 });
+  rows.push({ text: `${CONFIG.name}  |  ${topic.moduleTitle || ""}  |  Issued to ${user.name} <${user.email}>`, size: 9, gap: 4 });
+  rows.push({ text: `Verify code: ${verifyCode}   Date: ${dateStr}`, size: 9, gap: 14 });
+  for (const section of sheet.sections || []) {
+    rows.push({ text: section.heading || "Notes", size: 13, bold: true, gap: 6 });
+    for (const item of section.items || []) {
+      for (const line of wrapPdfLine(`- ${item}`, 92)) rows.push({ text: line, size: 10.5, gap: 3 });
+    }
+    rows.push({ text: "", size: 6, gap: 6 });
+  }
+  if (sheet.code) {
+    rows.push({ text: "Code", size: 13, bold: true, gap: 6 });
+    for (const raw of String(sheet.code).split("\n")) {
+      for (const line of wrapPdfLine(raw || " ", 88)) rows.push({ text: line, size: 9.5, mono: true, gap: 2.5 });
+    }
+  }
+  rows.push({ text: "", size: 6, gap: 10 });
+  rows.push({ text: `Personal cheat sheet for ${user.name} (${user.email}). Please do not redistribute.`, size: 9, gap: 0 });
+
+  // Paginate: A4-ish 595x842, margins 48, body from y=790 down to y=64.
+  const pages = [];
+  let page = [];
+  let y = 790;
+  for (const row of rows) {
+    const height = row.size + row.gap;
+    if (y - height < 64 && page.length) { pages.push(page); page = []; y = 790; }
+    y -= height;
+    page.push({ ...row, y });
+  }
+  if (page.length || !pages.length) pages.push(page);
+
+  const watermark = `${user.name}  ${user.email}  ${dateStr}`;
+  const objects = [];
+  const addObject = (body) => { objects.push(body); return objects.length; }; // 1-based
+  const fontRegular = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  const fontBold = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+  const fontMono = addObject("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
+  const pageObjectIds = [];
+  const contentObjectIds = [];
+  pages.forEach((pageRows, pageIndex) => {
+    const lines = [];
+    // Repeated light-gray diagonal watermark.
+    lines.push("q 0.88 g");
+    for (const wy of [140, 330, 520, 700]) {
+      lines.push(`BT /F2 15 Tf 0.866 0.5 -0.5 0.866 60 ${wy} Tm (${pdfEscape(watermark)}) Tj ET`);
+    }
+    lines.push("Q");
+    for (const row of pageRows) {
+      if (!row.text) continue;
+      const font = row.mono ? "F3" : row.bold ? "F2" : "F1";
+      lines.push(`BT /${font} ${row.size} Tf 0.08 0.12 0.23 rg 48 ${row.y.toFixed(1)} Td (${pdfEscape(row.text)}) Tj ET`);
+    }
+    lines.push(`BT /F1 8 Tf 0.45 g 48 36 Td (${pdfEscape(`${CONFIG.name} cheat sheet - ${topic.title} - ${verifyCode} - page ${pageIndex + 1} of ${pages.length}`)}) Tj ET`);
+    const stream = lines.join("\n");
+    contentObjectIds.push(addObject(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`));
+    pageObjectIds.push(null); // filled after Pages object id is known
+  });
+  const pagesId = objects.length + pageObjectIds.length + 1;
+  pages.forEach((_rows, i) => {
+    pageObjectIds[i] = addObject(
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 595 842] ` +
+      `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${fontMono} 0 R >> >> ` +
+      `/Contents ${contentObjectIds[i]} 0 R >>`);
+  });
+  const pagesObjectId = addObject(
+    `<< /Type /Pages /Kids [${pageObjectIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  const catalogId = addObject(`<< /Type /Catalog /Pages ${pagesObjectId} 0 R >>`);
+
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((body, i) => {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xrefAt = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  return Buffer.from(pdf, "latin1");
+}
+
+// -- Panel content sanitising/validation ----------------------------------------
+const clampInt = (value, min, max, fallback) => {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+function sanitizeExamQuestions(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 50).map((item) => ({
+    q: clean(item?.q, 1000),
+    options: (Array.isArray(item?.options) ? item.options : [])
+      .slice(0, 6).map((o) => clean(o, 500)),
+    answer: Number.isInteger(item?.answer) ? item.answer : -1,
+    explain: clean(item?.explain, 2000),
+    topicTag: clean(item?.topicTag, 80),
+    videoTimestampSec: clampInt(item?.videoTimestampSec, 0, 86400, 0),
+  }));
+}
+function sanitizePracticeTasks(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 20).map((item, i) => ({
+    id: clean(item?.id, 80) || `pt_${randomUUID().slice(0, 8)}_${i}`,
+    type: item?.type === "bug" ? "bug" : "code",
+    title: clean(item?.title, 160) || "Practice task",
+    prompt: clean(item?.prompt, 2000),
+    starterCode: typeof item?.starterCode === "string" ? item.starterCode.slice(0, 8000) : "",
+    checkContains: (Array.isArray(item?.checkContains) ? item.checkContains : [])
+      .slice(0, 20).map((s) => clean(s, 200)).filter(Boolean),
+    hint: clean(item?.hint, 1000),
+  }));
+}
+function sanitizeCheatSheet(raw) {
+  const sections = (Array.isArray(raw?.sections) ? raw.sections : []).slice(0, 20).map((s) => ({
+    heading: clean(s?.heading, 200),
+    items: (Array.isArray(s?.items) ? s.items : []).slice(0, 30)
+      .map((item) => clean(item, 500)).filter(Boolean),
+  }));
+  return { sections, code: typeof raw?.code === "string" ? raw.code.slice(0, 8000) : "" };
+}
+// Merge panel input into a topic document (partial updates supported).
+function applyTopicInput(topic, body) {
+  if (body.trackSlug !== undefined) topic.trackSlug = clean(body.trackSlug, 60).toLowerCase();
+  if (body.title !== undefined) topic.title = clean(body.title, 160);
+  if (body.summary !== undefined) topic.summary = clean(body.summary, 500);
+  const moduleTitle = body.moduleTitle !== undefined ? body.moduleTitle : body.module;
+  if (moduleTitle !== undefined) topic.moduleTitle = clean(moduleTitle, 120);
+  if (body.order !== undefined) topic.order = clampInt(body.order, 0, 10000, topic.order || 0);
+  if (body.minutes !== undefined) topic.minutes = clampInt(body.minutes, 1, 600, 10);
+  if (body.status !== undefined) topic.status = body.status === "published" ? "published" : "draft";
+  if (body.lesson && typeof body.lesson === "object") {
+    topic.lesson = topic.lesson || { what: "", why: "", how: "", codeExample: "" };
+    for (const key of ["what", "why", "how"]) {
+      if (body.lesson[key] !== undefined) topic.lesson[key] = clean(body.lesson[key], 5000);
+    }
+    if (body.lesson.codeExample !== undefined) {
+      topic.lesson.codeExample = typeof body.lesson.codeExample === "string"
+        ? body.lesson.codeExample.slice(0, 8000) : "";
+    }
+  }
+  if (body.practice !== undefined) {
+    topic.practice = body.practice && typeof body.practice === "object"
+      ? {
+          prompt: clean(body.practice.prompt, 2000),
+          starterCode: typeof body.practice.starterCode === "string"
+            ? body.practice.starterCode.slice(0, 8000) : "",
+        }
+      : null;
+  }
+  if (body.practiceTasks !== undefined) topic.practiceTasks = sanitizePracticeTasks(body.practiceTasks);
+  if (body.videoUrl !== undefined) topic.videoUrl = clean(body.videoUrl, 500);
+  if (body.videoDurationSec !== undefined) {
+    topic.videoDurationSec = clampInt(body.videoDurationSec, 0, 86400, 0);
+  }
+  if (body.exam && typeof body.exam === "object") {
+    topic.exam = topic.exam || { passMark: TECH_EXAM_PASS_DEFAULT, durationSec: 600, questions: [] };
+    if (body.exam.passMark !== undefined) {
+      topic.exam.passMark = clampInt(body.exam.passMark, 1, 100, TECH_EXAM_PASS_DEFAULT);
+    }
+    if (body.exam.durationSec !== undefined) {
+      topic.exam.durationSec = clampInt(body.exam.durationSec, 60, 7200, 600);
+    }
+    if (body.exam.questions !== undefined) {
+      topic.exam.questions = sanitizeExamQuestions(body.exam.questions);
+    }
+  }
+  if (body.cheatSheet !== undefined) topic.cheatSheet = sanitizeCheatSheet(body.cheatSheet);
+  return topic;
+}
+// Returns an error string, or null when the topic may be saved as-is.
+// Drafts may be incomplete; publishing is strict.
+function validateTopicForSave(topic) {
+  if (!db.techTracks.some((t) => t.slug === topic.trackSlug)) {
+    return `Unknown track: ${topic.trackSlug || "(empty)"}`;
+  }
+  if (topic.videoUrl && !parseYouTubeUrl(topic.videoUrl)) {
+    return "videoUrl must be a valid YouTube URL or empty";
+  }
+  if (topic.status !== "published") return null;
+  if (!topic.title) return "A title is required to publish";
+  if (!topic.lesson?.what) return "lesson.what is required to publish";
+  const questions = topic.exam?.questions || [];
+  if (questions.length < 3) return "At least 3 exam questions are required to publish";
+  for (const [i, q] of questions.entries()) {
+    if (!q.q) return `Exam question ${i + 1} needs question text`;
+    if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 6 ||
+        q.options.some((o) => !o)) {
+      return `Exam question ${i + 1} needs 2-6 non-empty options`;
+    }
+    if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= q.options.length) {
+      return `Exam question ${i + 1} needs a valid answer index`;
+    }
+  }
+  const sections = topic.cheatSheet?.sections || [];
+  if (!sections.some((s) => s.heading && (s.items || []).length)) {
+    return "A cheat sheet with at least one section and items is required to publish";
+  }
+  return null;
+}
+const publicPracticeTask = (task) => ({
+  id: task.id, type: task.type, title: task.title, prompt: task.prompt,
+  starterCode: task.starterCode || "", hint: task.hint || "",
+});
+const publicProject = (project, user) => {
+  const mine = user
+    ? db.techProjectSubmissions
+        .filter((s) => s.projectId === project.id && s.userId === user.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null
+    : null;
+  return {
+    id: project.id, trackSlug: project.trackSlug,
+    moduleTitle: project.moduleTitle || null, kind: project.kind,
+    title: project.title, brief: project.brief || "",
+    requirements: project.requirements || [], status: project.status,
+    mySubmission: mine ? {
+      id: mine.id, liveUrl: mine.liveUrl, githubUrl: mine.githubUrl,
+      note: mine.note || "", state: mine.state,
+      feedback: mine.feedback || "", createdAt: mine.createdAt,
+      reviewedAt: mine.reviewedAt || null,
+    } : null,
+  };
+};
+const publicDoubt = (doubt, { withUser = false } = {}) => {
+  const author = byId(db.users, doubt.userId);
+  return {
+    id: doubt.id, trackSlug: doubt.trackSlug, topicSlug: doubt.topicSlug,
+    question: doubt.question, timestampSec: doubt.timestampSec || 0,
+    status: doubt.status, answer: doubt.answer || "",
+    answeredBy: doubt.answeredByName || "", answeredAt: doubt.answeredAt || null,
+    createdAt: doubt.createdAt,
+    ...(withUser ? {
+      user: author ? { id: author.id, name: author.name, username: author.username, email: author.email } : null,
+    } : {}),
+  };
+};
+
 // ----------------------------------------------------------------------------
 // 6. ROUTES
 // ----------------------------------------------------------------------------
 const healthHandler = (_req, res) => {
-  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 4, push: PUSH_ENABLED });
+  res.json({ ok: true, mode: MODE, name: CONFIG.name, tagline: CONFIG.tagline, phase: 5, push: PUSH_ENABLED });
 };
 app.get("/health", healthHandler); // host health checks (Render healthCheckPath)
 app.get("/api/health", healthHandler);
@@ -2984,10 +4502,10 @@ app.post("/api/auth/register", authRateLimit, wrap(async (req, res) => {
     track, endorsements: [], revisions: [], missions: {},
     activity: { [dateKey()]: 1 }, challengeJoined: false,
     reelQuizDone: [], assessmentCooldowns: {}, xpLog: {}, pushSubscriptions: [],
+    techProgress: {}, techRevisions: [], sessions: [],
   };
   db.users.push(user);
-  await persist("users", user);
-  res.status(201).json({ token: signToken(user), user: publicUser(user) });
+  await issueAuth(req, res, user, 201);
 }));
 
 app.post("/api/auth/login", authRateLimit, wrap(async (req, res) => {
@@ -2998,18 +4516,56 @@ app.post("/api/auth/login", authRateLimit, wrap(async (req, res) => {
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     return res.status(401).json({ error: "Invalid email or password" });
   }
-  res.json({ token: signToken(user), user: publicUser(user) });
+  await issueAuth(req, res, user);
 }));
 
-app.post("/api/auth/demo", authRateLimit, wrap(async (_req, res) => {
+app.post("/api/auth/demo", authRateLimit, wrap(async (req, res) => {
   const user = db.users.find((u) => u.email === CONFIG.demoEmail);
   if (!user) return res.status(404).json({ error: "Demo account is not available" });
-  res.json({ token: signToken(user), user: publicUser(user) });
+  await issueAuth(req, res, user);
 }));
 
 app.get("/api/auth/me", requireAuth, (req, res) => {
   res.json({ user: publicUser(req.user) });
 });
+
+// ---- Phase 5: Device sessions ---------------------------------------------------
+app.get("/api/auth/sessions", requireAuth, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({
+    sessions: (req.user.sessions || []).map((s) => ({
+      id: s.id, deviceName: s.deviceName || "Web browser",
+      createdAt: s.createdAt, lastSeenAt: s.lastSeenAt,
+      current: Boolean(req.sessionId && s.id === req.sessionId),
+    })),
+    deviceLimit: SESSION_DEVICE_LIMIT,
+  });
+});
+
+app.delete("/api/auth/sessions/:id", requireAuth, wrap(async (req, res) => {
+  const before = (req.user.sessions || []).length;
+  req.user.sessions = (req.user.sessions || []).filter((s) => s.id !== req.params.id);
+  if (req.user.sessions.length === before) {
+    return res.status(404).json({ error: "Session not found" });
+  }
+  await persist("users", req.user);
+  res.json({ ok: true });
+}));
+
+app.post("/api/auth/logout", requireAuth, wrap(async (req, res) => {
+  if (req.sessionId) {
+    req.user.sessions = (req.user.sessions || []).filter((s) => s.id !== req.sessionId);
+    await persist("users", req.user);
+  }
+  res.json({ ok: true });
+}));
+
+app.post("/api/auth/logout-others", requireAuth, wrap(async (req, res) => {
+  req.user.sessions = (req.user.sessions || [])
+    .filter((s) => req.sessionId && s.id === req.sessionId);
+  await persist("users", req.user);
+  res.json({ ok: true, sessions: req.user.sessions.length });
+}));
 
 // ---- Users ------------------------------------------------------------------
 app.patch("/api/users/me", requireAuth, wrap(async (req, res) => {
@@ -3307,6 +4863,10 @@ app.get("/api/explore", optionalAuth, (req, res) => {
 
 // ---- Notifications --------------------------------------------------------------
 app.get("/api/notifications", requireAuth, wrap(async (req, res) => {
+  // Phase 5: surface due technology revisions alongside notifications so the
+  // client can badge them (push itself stays on the existing reminders flow).
+  const techRevisionDueCount = (req.user.techRevisions || [])
+    .filter((r) => new Date(r.dueAt).getTime() <= Date.now()).length;
   const due = dueRevisions(req.user);
   if (due.length) {
     const alreadyToday = db.notifications.some((n) =>
@@ -3325,7 +4885,25 @@ app.get("/api/notifications", requireAuth, wrap(async (req, res) => {
       createdAt: n.createdAt,
       actor: n.actorId ? authorSummary(byId(db.users, n.actorId)) : null,
     }));
-  res.json({ notifications });
+  if (techRevisionDueCount > 0) {
+    const alreadyToday = db.notifications.some((n) =>
+      n.userId === req.user.id && n.type === "tech-revision" &&
+      dateKey(new Date(n.createdAt)) === dateKey());
+    if (!alreadyToday) {
+      await notify(req.user.id, null, "tech-revision",
+        `You have ${techRevisionDueCount} topic revision${techRevisionDueCount === 1 ? "" : "s"} due — a 3-question review keeps it in memory`);
+      const fresh = db.notifications
+        .filter((n) => n.userId === req.user.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((n) => ({
+          id: n.id, type: n.type, text: n.text, read: Boolean(n.read),
+          createdAt: n.createdAt,
+          actor: n.actorId ? authorSummary(byId(db.users, n.actorId)) : null,
+        }));
+      return res.json({ notifications: fresh, techRevisionDueCount });
+    }
+  }
+  res.json({ notifications, techRevisionDueCount });
 }));
 
 app.post("/api/notifications/read", requireAuth, wrap(async (req, res) => {
@@ -4675,17 +6253,938 @@ app.delete("/api/admin/posts/:id", requireAuth, requireAdmin, wrap(async (req, r
   res.json({ ok: true });
 }));
 
-app.patch("/api/admin/users/:id/role", requireAuth, requireAdmin, wrap(async (req, res) => {
-  const target = byId(db.users, req.params.id);
-  if (!target) return res.status(404).json({ error: "User not found" });
+const ASSIGNABLE_ROLES = ["learner", "mentor", "moderator", "admin"];
+async function changeUserRole(req, res, target) {
   const role = clean(req.body?.role, 20);
-  if (!["learner", "mentor", "admin"].includes(role)) {
-    return res.status(400).json({ error: "Role must be learner, mentor or admin" });
+  if (!ASSIGNABLE_ROLES.includes(role)) {
+    return res.status(400).json({
+      error: "Role must be learner, mentor, moderator or admin" });
+  }
+  if (target.id === req.user.id && role !== target.role) {
+    return res.status(400).json({ error: "You cannot change your own role" });
+  }
+  if (target.role === "admin" && role !== "admin" &&
+      db.users.filter((u) => u.role === "admin").length <= 1) {
+    return res.status(400).json({ error: "Cannot demote the last admin" });
   }
   target.role = role;
   await persist("users", target);
+  await addAudit(req, req.user, "user_role_change", target.username);
   res.json({ user: publicUser(target) });
+}
+
+app.patch("/api/admin/users/:id/role", requireAuth, requireAdmin, wrap(async (req, res) => {
+  const target = byId(db.users, req.params.id);
+  if (!target) return res.status(404).json({ error: "User not found" });
+  await changeUserRole(req, res, target);
 }));
+
+app.patch("/api/admin/users/by-username/:username/role",
+  requireAuth, requireAdmin, wrap(async (req, res) => {
+    const target = userByUsername(req.params.username);
+    if (!target) return res.status(404).json({ error: "User not found" });
+    await changeUserRole(req, res, target);
+  }));
+
+
+// ---- Phase 5 routes: learner technology tracks -------------------------------
+app.get("/api/tech-tracks", optionalAuth, (req, res) => {
+  const tracks = techTracksSorted().map((track) => {
+    const published = topicsOfTrack(track.slug, { publishedOnly: true });
+    const modules = [];
+    const moduleByTitle = new Map();
+    published.forEach((topic, index) => {
+      const title = topic.moduleTitle || "Topics";
+      if (!moduleByTitle.has(title)) {
+        const mod = { title, topics: [] };
+        moduleByTitle.set(title, mod);
+        modules.push(mod);
+      }
+      const entry = req.user ? techProgressEntry(req.user, topic.slug) : null;
+      moduleByTitle.get(title).topics.push({
+        slug: topic.slug, title: topic.title, summary: topic.summary || "",
+        order: topic.order, minutes: topic.minutes,
+        status: techStatusFor(req.user, published, index),
+        hasVideo: videoOf(topic).hasVideo,
+        examPassed: Boolean(entry && entry.examPassed),
+        bestScore: entry && entry.bestScore !== undefined ? entry.bestScore : null,
+        practiceTotal: practiceTasksOf(topic).length,
+      });
+    });
+    const passedCount = published.filter((t) => {
+      const entry = req.user ? techProgressEntry(req.user, t.slug) : null;
+      return entry && entry.examPassed;
+    }).length;
+    return {
+      slug: track.slug, name: track.name, description: track.description || "",
+      totalTopics: published.length, passedCount,
+      percent: published.length ? Math.round((passedCount / published.length) * 100) : 0,
+      modules,
+    };
+  });
+  res.json({ tracks });
+});
+
+app.get("/api/tech-tracks/:trackSlug/topics/:slug", requireAuth, (req, res) => {
+  const resolved = resolveLearnerTopic(req, res);
+  if (!resolved) return;
+  const { topic, status } = resolved;
+  const { hasVideo, youtubeId } = videoOf(topic);
+  // Exam answers and cheat-sheet content NEVER leave the server here.
+  res.json({
+    topic: {
+      slug: topic.slug, title: topic.title, summary: topic.summary || "",
+      moduleTitle: topic.moduleTitle || "", order: topic.order, minutes: topic.minutes,
+      lesson: topic.lesson, practice: topic.practice || null,
+      practiceTasks: practiceTasksOf(topic).map(publicPracticeTask),
+      hasVideo, youtubeId, videoUrl: topic.videoUrl || "",
+      videoDurationSec: topic.videoDurationSec || 0,
+    },
+    progress: techProgressPayload(req.user, topic, status),
+    watermark: { name: req.user.name, email: req.user.email },
+  });
+});
+
+app.post("/api/tech-tracks/:trackSlug/topics/:slug/watch", requireAuth, wrap(async (req, res) => {
+  const resolved = resolveLearnerTopic(req, res);
+  if (!resolved) return;
+  const { topic, status } = resolved;
+  const watchedPercent = Number(req.body?.watchedPercent);
+  const completed = req.body?.completed === true;
+  if (req.body?.watchedPercent !== undefined &&
+      (!Number.isFinite(watchedPercent) || watchedPercent < 0 || watchedPercent > 100)) {
+    return res.status(400).json({ error: "watchedPercent must be a number between 0 and 100" });
+  }
+  const entry = techProgressEntry(req.user, topic.slug, true);
+  if (Number.isFinite(watchedPercent)) {
+    entry.watchedPercent = Math.max(entry.watchedPercent || 0, Math.round(watchedPercent));
+  }
+  if (completed) {
+    entry.videoCompleted = true;
+    entry.watchedPercent = 100;
+  }
+  await persist("users", req.user);
+  res.json({ progress: techProgressPayload(req.user, topic, status) });
+}));
+
+app.post("/api/tech-tracks/:trackSlug/topics/:slug/practice/:taskId/complete",
+  requireAuth, wrap(async (req, res) => {
+    const resolved = resolveLearnerTopic(req, res);
+    if (!resolved) return;
+    const { topic } = resolved;
+    const task = practiceTasksOf(topic).find((t) => t.id === req.params.taskId);
+    if (!task) return res.status(404).json({ error: "Practice task not found" });
+    const code = typeof req.body?.code === "string" ? req.body.code.slice(0, 20000) : "";
+    if (!code.trim()) return res.status(400).json({ error: "Write some code first, then check it" });
+    const checks = Array.isArray(task.checkContains) ? task.checkContains : [];
+    const lower = code.toLowerCase();
+    const missing = checks.filter((needle) => !lower.includes(String(needle).toLowerCase()));
+    const correct = missing.length === 0;
+    const entry = techProgressEntry(req.user, topic.slug, true);
+    entry.practiceDone = entry.practiceDone || {};
+    if (correct) {
+      entry.practiceDone[task.id] = true;
+      recordActivity(req.user);
+      await persist("users", req.user);
+    }
+    const practice = practiceState(req.user, topic);
+    res.json({
+      ok: true, correct,
+      feedback: correct
+        ? "Correct — practice task complete. Well done!"
+        : `Not quite yet. ${task.hint || "Compare your code with the lesson example and try again."}`,
+      practiceDoneCount: practice.practiceDoneCount,
+      practiceTotal: practice.practiceTotal,
+      practiceCompleted: practice.practiceCompleted,
+    });
+  }));
+
+app.post("/api/tech-tracks/:trackSlug/topics/:slug/exam/start",
+  requireAuth, examRateLimit, wrap(async (req, res) => {
+    noStore(res);
+    const resolved = resolveLearnerTopic(req, res);
+    if (!resolved) return;
+    const { topic, trackSlug } = resolved;
+    const entry = techProgressEntry(req.user, topic.slug, true);
+    if (!entry.videoCompleted) {
+      return res.status(403).json({
+        error: videoOf(topic).hasVideo
+          ? "Finish watching the video before starting the exam"
+          : "Mark the lesson as studied before starting the exam",
+      });
+    }
+    const practice = practiceState(req.user, topic);
+    if (!practice.practiceCompleted) {
+      return res.status(403).json({
+        error: `Complete all practice tasks before the exam (${practice.practiceDoneCount}/${practice.practiceTotal} done)`,
+        practiceDoneCount: practice.practiceDoneCount,
+        practiceTotal: practice.practiceTotal,
+      });
+    }
+    if (entry.cooldownUntil && new Date(entry.cooldownUntil).getTime() > Date.now()) {
+      return res.status(403).json({
+        error: "You are in a cooldown after a failed attempt — revise, then try again",
+        cooldownUntil: entry.cooldownUntil,
+      });
+    }
+    const bank = topic.exam?.questions || [];
+    if (!bank.length) return res.status(400).json({ error: "This topic has no exam questions yet" });
+    const passMark = topic.exam?.passMark || TECH_EXAM_PASS_DEFAULT;
+    const durationSec = topic.exam?.durationSec || Math.max(300, bank.length * 60);
+    // Shuffle questions and options; the answer mapping stays server-side.
+    const questions = shuffle(bank).map((item, i) => {
+      const optionOrder = shuffle(item.options.map((text, index) => ({ text, index })));
+      return {
+        id: `q_${i + 1}`, q: item.q,
+        options: optionOrder.map((o) => o.text),
+        answer: optionOrder.findIndex((o) => o.index === item.answer),
+        explain: item.explain || "",
+        topicTag: item.topicTag || topic.moduleTitle || "",
+        videoTimestampSec: item.videoTimestampSec || 0,
+      };
+    });
+    const now = new Date();
+    const attempt = {
+      id: `te_${randomUUID()}`, kind: "exam", userId: req.user.id,
+      trackSlug, topicSlug: topic.slug, status: "in-progress",
+      questions, answers: null, score: null, passed: null,
+      tabSwitches: 0, passMark, durationSec,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + durationSec * 1000).toISOString(),
+      submittedAt: null, cooldownUntil: null,
+    };
+    db.techExamAttempts.unshift(attempt);
+    await persist("techExamAttempts", attempt);
+    res.status(201).json({
+      attemptId: attempt.id, expiresAt: attempt.expiresAt,
+      durationSec, passMark,
+      questions: questions.map(({ id, q, options }) => ({ id, q, options })),
+    });
+  }));
+
+app.post("/api/tech-tracks/:trackSlug/topics/:slug/exam/submit",
+  requireAuth, examRateLimit, wrap(async (req, res) => {
+    noStore(res);
+    const resolved = resolveLearnerTopic(req, res);
+    if (!resolved) return;
+    const { topic, published, index, trackSlug } = resolved;
+    const attemptId = clean(req.body?.attemptId, 120);
+    const attempt = db.techExamAttempts.find((a) => a.id === attemptId);
+    if (!attempt || attempt.userId !== req.user.id ||
+        attempt.topicSlug !== topic.slug || attempt.kind !== "exam") {
+      return res.status(404).json({ error: "Exam attempt not found" });
+    }
+    if (attempt.status !== "in-progress") {
+      return res.status(409).json({ error: "This attempt was already submitted" });
+    }
+    if (new Date(attempt.expiresAt).getTime() + 30 * 1000 < Date.now()) {
+      attempt.status = "expired";
+      await persist("techExamAttempts", attempt);
+      return res.status(410).json({ error: "This attempt has expired — start a fresh one" });
+    }
+    const answers = req.body?.answers;
+    if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
+      return res.status(400).json({ error: "answers must be an object of questionId to option index" });
+    }
+    const tabSwitches = clampInt(req.body?.tabSwitches, 0, 10000, 0);
+    const results = attempt.questions.map((q) => {
+      const chosen = Number.isInteger(answers[q.id]) ? answers[q.id] : -1;
+      return {
+        id: q.id, q: q.q, correct: chosen === q.answer,
+        chosen, answer: q.answer, explain: q.explain,
+        topicTag: q.topicTag || "", tag: q.topicTag || "",
+        videoTimestampSec: q.videoTimestampSec || 0,
+        chosenText: chosen >= 0 ? q.options[chosen] || "" : "",
+        answerText: q.options[q.answer] || "",
+      };
+    });
+    const correctCount = results.filter((r) => r.correct).length;
+    const score = Math.round((correctCount / attempt.questions.length) * 100);
+    const passMark = attempt.passMark || TECH_EXAM_PASS_DEFAULT;
+    const passed = score >= passMark;
+    const now = new Date();
+    attempt.answers = answers;
+    attempt.tabSwitches = tabSwitches;
+    attempt.score = score;
+    attempt.passed = passed;
+    attempt.status = passed ? "passed" : "failed";
+    attempt.submittedAt = now.toISOString();
+
+    const entry = techProgressEntry(req.user, topic.slug, true);
+    entry.attempts = (entry.attempts || 0) + 1;
+    entry.bestScore = Math.max(entry.bestScore || 0, score);
+    let cooldownUntil = null;
+    let certificateCode = null;
+    if (passed) {
+      const firstPass = !entry.examPassed;
+      entry.examPassed = true;
+      entry.passedAt = entry.passedAt || now.toISOString();
+      entry.cooldownUntil = null;
+      if (firstPass && !entry.xpAwarded) {
+        entry.xpAwarded = true;
+        awardXp(req.user, TECH_EXAM_XP);
+      }
+      if (scheduleTechRevision(req.user, topic.slug)) {
+        await notify(req.user.id, null, "revision",
+          `Revision scheduled for "${topic.title}" — first review in 1 day, then 3, 7 and 30 days.`);
+      }
+      const cert = await maybeIssueTechCertificate(req.user, trackSlug);
+      certificateCode = cert ? cert.code : null;
+    } else {
+      cooldownUntil = new Date(now.getTime() + TECH_EXAM_COOLDOWN_MS).toISOString();
+      entry.cooldownUntil = cooldownUntil;
+      attempt.cooldownUntil = cooldownUntil;
+    }
+    const wrong = results.filter((r) => !r.correct);
+    await saveTechMistakes(req.user, topic, wrong);
+    await persist("techExamAttempts", attempt);
+    recordActivity(req.user);
+    await persist("users", req.user);
+    await addAudit(req, req.user, passed ? "exam_pass" : "exam_fail", topic.slug);
+    res.json({
+      passed, score, passMark, correctCount,
+      totalCount: attempt.questions.length,
+      results: results.map(({ id, correct, chosen, answer, explain, tag, videoTimestampSec }) =>
+        ({ id, correct, chosen, answer, explain, tag, videoTimestampSec })),
+      weakAreas: weakAreasFrom(wrong),
+      cooldownUntil,
+      cheatSheetUnlocked: Boolean(entry.examPassed),
+      nextTopicSlug: passed && published[index + 1] ? published[index + 1].slug : null,
+      certificateCode,
+    });
+  }));
+
+app.get("/api/tech-tracks/:trackSlug/topics/:slug/cheatsheet",
+  requireAuth, cheatSheetRateLimit, wrap(async (req, res) => {
+    noStore(res);
+    const resolved = resolveLearnerTopic(req, res);
+    if (!resolved) return;
+    const { topic } = resolved;
+    const entry = techProgressEntry(req.user, topic.slug);
+    if (!entry || !entry.examPassed) {
+      return res.status(403).json({ error: "Pass the exam to unlock this cheat sheet" });
+    }
+    const date = new Date().toISOString().slice(0, 10);
+    await addAudit(req, req.user, "cheatsheet_view", topic.slug);
+    res.json({
+      title: topic.title,
+      sections: topic.cheatSheet?.sections || [],
+      code: topic.cheatSheet?.code || "",
+      verifyCode: cheatSheetVerifyCode(req.user, topic),
+      watermark: { name: req.user.name, email: req.user.email, date },
+    });
+  }));
+
+app.post("/api/tech-tracks/:trackSlug/topics/:slug/cheatsheet-token",
+  requireAuth, cheatSheetTokenRateLimit, wrap(async (req, res) => {
+    noStore(res);
+    const resolved = resolveLearnerTopic(req, res);
+    if (!resolved) return;
+    const { topic } = resolved;
+    const entry = techProgressEntry(req.user, topic.slug);
+    if (!entry || !entry.examPassed) {
+      return res.status(403).json({ error: "Pass the exam to unlock this cheat sheet" });
+    }
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const token = jwt.sign(
+      { sub: req.user.id, purpose: "cheatsheet", topicSlug: topic.slug },
+      CONTENT_TOKEN_SECRET, { expiresIn: "5m" });
+    await addAudit(req, req.user, "cheatsheet_token", topic.slug);
+    res.json({
+      token, expiresAt: expiresAt.toISOString(),
+      url: `/api/cheatsheets/${topic.slug}?token=${encodeURIComponent(token)}`,
+    });
+  }));
+
+// Watermarked cheat-sheet PDF. Token is short-lived and bound to one learner;
+// if an Authorization header is also present it must be the same learner.
+app.get("/api/cheatsheets/:slug", wrap(async (req, res) => {
+  noStore(res);
+  const slug = clean(req.params.slug, 120).toLowerCase();
+  const token = clean(req.query.token, 2000);
+  let payload;
+  try {
+    payload = jwt.verify(token, CONTENT_TOKEN_SECRET);
+  } catch {
+    return res.status(403).json({ error: "This cheat-sheet link is invalid or has expired" });
+  }
+  if (payload.purpose !== "cheatsheet" || payload.topicSlug !== slug) {
+    return res.status(403).json({ error: "This cheat-sheet link is invalid or has expired" });
+  }
+  if (req.headers.authorization) {
+    const viewer = readViewer(req);
+    if (!viewer || viewer.id !== payload.sub) {
+      return res.status(403).json({ error: "This cheat sheet belongs to another learner" });
+    }
+  }
+  const user = byId(db.users, payload.sub);
+  const topic = techTopicBySlug(slug);
+  if (!user || !topic || topic.status !== "published") {
+    return res.status(404).json({ error: "Cheat sheet not found" });
+  }
+  const entry = techProgressEntry(user, topic.slug);
+  if (!entry || !entry.examPassed) {
+    return res.status(403).json({ error: "Pass the exam to unlock this cheat sheet" });
+  }
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const verifyCode = cheatSheetVerifyCode(user, topic);
+  const pdf = buildCheatSheetPdf({ topic, user, verifyCode, dateStr });
+  await addAudit(req, user, "cheatsheet_pdf", topic.slug);
+  // Allow the trusted client origin to embed the PDF; API framing stays denied.
+  res.removeHeader("X-Frame-Options");
+  res.set({
+    "Content-Type": "application/pdf",
+    "Content-Disposition": `inline; filename="${topic.slug}-cheatsheet.pdf"`,
+    "Content-Length": String(pdf.length),
+    "Content-Security-Policy":
+      `default-src 'none'; frame-ancestors 'self' ${clientOrigins.join(" ")}; base-uri 'none'`,
+  });
+  res.send(pdf);
+}));
+
+// ---- Phase 5: Revision ---------------------------------------------------------
+app.get("/api/tech-revision", requireAuth, (req, res) => {
+  const now = Date.now();
+  const items = (req.user.techRevisions || []).map((r) => {
+    const topic = techTopicBySlug(r.topicSlug);
+    return {
+      topicSlug: r.topicSlug,
+      topicTitle: topic ? topic.title : r.topicSlug,
+      stage: r.stage, dueAt: r.dueAt, lastResult: r.lastResult || null,
+    };
+  }).sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const due = items.filter((i) => new Date(i.dueAt).getTime() <= now);
+  const upcoming = items.filter((i) => new Date(i.dueAt).getTime() > now);
+  res.json({ due, upcoming, dueCount: due.length });
+});
+
+app.post("/api/tech-revision/:slug/start", requireAuth, examRateLimit, wrap(async (req, res) => {
+  noStore(res);
+  const slug = clean(req.params.slug, 120).toLowerCase();
+  const topic = techTopicBySlug(slug);
+  if (!topic || topic.status !== "published") {
+    return res.status(404).json({ error: "Topic not found" });
+  }
+  const entry = techProgressEntry(req.user, slug);
+  if (!entry || !entry.examPassed) {
+    return res.status(403).json({ error: "Pass the topic exam before revising it" });
+  }
+  // Early revision is allowed; the due list still follows the 1/3/7/30 schedule.
+  req.user.techRevisions = req.user.techRevisions || [];
+  let revision = req.user.techRevisions.find((r) => r.topicSlug === slug);
+  if (!revision) {
+    revision = scheduleTechRevision(req.user, slug);
+    await persist("users", req.user);
+  }
+  const bank = topic.exam?.questions || [];
+  if (!bank.length) return res.status(400).json({ error: "This topic has no revision questions yet" });
+  const questions = shuffle(bank).slice(0, 3).map((item, i) => {
+    const optionOrder = shuffle(item.options.map((text, index) => ({ text, index })));
+    return {
+      id: `q_${i + 1}`, q: item.q,
+      options: optionOrder.map((o) => o.text),
+      answer: optionOrder.findIndex((o) => o.index === item.answer),
+      explain: item.explain || "",
+      topicTag: item.topicTag || topic.moduleTitle || "",
+      videoTimestampSec: item.videoTimestampSec || 0,
+    };
+  });
+  const now = new Date();
+  const attempt = {
+    id: `tr_${randomUUID()}`, kind: "revision", userId: req.user.id,
+    trackSlug: topic.trackSlug, topicSlug: slug, status: "in-progress",
+    questions, answers: null, score: null, passed: null, tabSwitches: 0,
+    passMark: TECH_EXAM_PASS_DEFAULT, durationSec: 600, stage: revision.stage,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    submittedAt: null, cooldownUntil: null,
+  };
+  db.techExamAttempts.unshift(attempt);
+  await persist("techExamAttempts", attempt);
+  res.status(201).json({
+    attemptId: attempt.id, stage: revision.stage,
+    expiresAt: attempt.expiresAt,
+    questions: questions.map(({ id, q, options }) => ({ id, q, options })),
+  });
+}));
+
+app.post("/api/tech-revision/:slug/submit", requireAuth, examRateLimit, wrap(async (req, res) => {
+  noStore(res);
+  const slug = clean(req.params.slug, 120).toLowerCase();
+  const topic = techTopicBySlug(slug);
+  if (!topic) return res.status(404).json({ error: "Topic not found" });
+  const attempt = db.techExamAttempts.find((a) => a.id === clean(req.body?.attemptId, 120));
+  if (!attempt || attempt.userId !== req.user.id ||
+      attempt.topicSlug !== slug || attempt.kind !== "revision") {
+    return res.status(404).json({ error: "Revision attempt not found" });
+  }
+  if (attempt.status !== "in-progress") {
+    return res.status(409).json({ error: "This attempt was already submitted" });
+  }
+  if (new Date(attempt.expiresAt).getTime() + 30 * 1000 < Date.now()) {
+    attempt.status = "expired";
+    await persist("techExamAttempts", attempt);
+    return res.status(410).json({ error: "This attempt has expired — start a fresh one" });
+  }
+  const answers = req.body?.answers;
+  if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
+    return res.status(400).json({ error: "answers must be an object of questionId to option index" });
+  }
+  const results = attempt.questions.map((q) => {
+    const chosen = Number.isInteger(answers[q.id]) ? answers[q.id] : -1;
+    return {
+      id: q.id, q: q.q, correct: chosen === q.answer, chosen,
+      answer: q.answer, explain: q.explain, tag: q.topicTag || "",
+      videoTimestampSec: q.videoTimestampSec || 0,
+      chosenText: chosen >= 0 ? q.options[chosen] || "" : "",
+      answerText: q.options[q.answer] || "",
+    };
+  });
+  const score = Math.round(
+    (results.filter((r) => r.correct).length / attempt.questions.length) * 100);
+  const passed = score >= TECH_EXAM_PASS_DEFAULT;
+  const now = new Date();
+  attempt.answers = answers;
+  attempt.score = score;
+  attempt.passed = passed;
+  attempt.status = passed ? "passed" : "failed";
+  attempt.submittedAt = now.toISOString();
+  req.user.techRevisions = req.user.techRevisions || [];
+  let revision = req.user.techRevisions.find((r) => r.topicSlug === slug);
+  if (!revision) revision = scheduleTechRevision(req.user, slug);
+  revision.lastResult = { score, passed, at: now.toISOString() };
+  if (passed) {
+    revision.stage = Math.min(TECH_REVISION_DAYS.length, (revision.stage || 1) + 1);
+    const days = TECH_REVISION_DAYS[revision.stage - 1];
+    revision.dueAt = new Date(now.getTime() + days * 86400e3).toISOString();
+  } else {
+    revision.dueAt = new Date(now.getTime() + 86400e3).toISOString();
+  }
+  await saveTechMistakes(req.user, topic, results.filter((r) => !r.correct));
+  await persist("techExamAttempts", attempt);
+  recordActivity(req.user);
+  await persist("users", req.user);
+  res.json({
+    score, passed, stage: revision.stage, nextDueAt: revision.dueAt,
+    results: results.map(({ id, correct, chosen, answer, explain, tag, videoTimestampSec }) =>
+      ({ id, correct, chosen, answer, explain, tag, videoTimestampSec })),
+  });
+}));
+
+// ---- Phase 5: Projects (learner) ------------------------------------------------
+app.get("/api/tech-tracks/:trackSlug/projects", requireAuth, (req, res) => {
+  const trackSlug = clean(req.params.trackSlug, 60).toLowerCase();
+  const projects = db.techProjects
+    .filter((p) => p.trackSlug === trackSlug && p.status === "published")
+    .sort((a, b) => (a.kind === b.kind ? a.title.localeCompare(b.title) : a.kind === "mini" ? -1 : 1))
+    .map((p) => publicProject(p, req.user));
+  res.json({ projects });
+});
+
+app.post("/api/tech-tracks/:trackSlug/projects/:id/submit", requireAuth, wrap(async (req, res) => {
+  const project = db.techProjects.find((p) => p.id === req.params.id);
+  if (!project || project.trackSlug !== clean(req.params.trackSlug, 60).toLowerCase() ||
+      project.status !== "published") {
+    return res.status(404).json({ error: "Project not found" });
+  }
+  const liveUrl = clean(req.body?.liveUrl, 500);
+  const githubUrl = clean(req.body?.githubUrl, 500);
+  const note = clean(req.body?.note, 2000);
+  if (!isHttpUrl(liveUrl)) return res.status(400).json({ error: "liveUrl must be a valid http(s) URL" });
+  if (!isHttpUrl(githubUrl)) return res.status(400).json({ error: "githubUrl must be a valid http(s) URL" });
+  const submission = {
+    id: `ps_${randomUUID()}`, projectId: project.id, userId: req.user.id,
+    liveUrl, githubUrl, note, state: "pending", feedback: "",
+    reviewedBy: null, reviewedAt: null, createdAt: new Date().toISOString(),
+  };
+  db.techProjectSubmissions.unshift(submission);
+  await persist("techProjectSubmissions", submission);
+  res.status(201).json({
+    submission: {
+      id: submission.id, projectId: project.id, liveUrl, githubUrl, note,
+      state: submission.state, createdAt: submission.createdAt,
+    },
+  });
+}));
+
+// ---- Phase 5: Doubts (learner) ----------------------------------------------------
+app.post("/api/tech-tracks/:trackSlug/topics/:slug/doubts",
+  requireAuth, doubtRateLimit, wrap(async (req, res) => {
+    const resolved = resolveLearnerTopic(req, res);
+    if (!resolved) return;
+    const question = clean(req.body?.question, 2000);
+    if (question.length < 5) {
+      return res.status(400).json({ error: "Please write your doubt in at least 5 characters" });
+    }
+    const doubt = {
+      id: `dbt_${randomUUID()}`, userId: req.user.id,
+      trackSlug: resolved.trackSlug, topicSlug: resolved.topic.slug,
+      question, timestampSec: clampInt(req.body?.timestampSec, 0, 86400, 0),
+      status: "open", answer: "", answeredBy: null, answeredByName: "",
+      answeredAt: null, createdAt: new Date().toISOString(),
+    };
+    db.techDoubts.unshift(doubt);
+    await persist("techDoubts", doubt);
+    res.status(201).json({ doubt: publicDoubt(doubt) });
+  }));
+
+app.get("/api/tech-tracks/:trackSlug/topics/:slug/doubts", requireAuth, (req, res) => {
+  const slug = clean(req.params.slug, 120).toLowerCase();
+  const doubts = db.techDoubts
+    .filter((d) => d.userId === req.user.id && d.topicSlug === slug)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((d) => publicDoubt(d));
+  res.json({ doubts });
+});
+
+
+// ---- Phase 5 routes: content panel (admin + moderator) -------------------------
+app.get("/api/admin/content/tracks", requireAuth, requireContentStaff, (req, res) => {
+  const tracks = techTracksSorted().map((track) => {
+    const all = topicsOfTrack(track.slug);
+    const modules = [];
+    const moduleByTitle = new Map();
+    for (const topic of all) {
+      const title = topic.moduleTitle || "Topics";
+      if (!moduleByTitle.has(title)) {
+        const mod = { title, topics: [] };
+        moduleByTitle.set(title, mod);
+        modules.push(mod);
+      }
+      moduleByTitle.get(title).topics.push({
+        slug: topic.slug, title: topic.title, summary: topic.summary || "",
+        order: topic.order, minutes: topic.minutes, status: topic.status,
+        hasVideo: videoOf(topic).hasVideo,
+        questionCount: (topic.exam?.questions || []).length,
+        practiceTaskCount: practiceTasksOf(topic).length,
+      });
+    }
+    return {
+      slug: track.slug, name: track.name, description: track.description || "",
+      totalTopics: all.length,
+      publishedCount: all.filter((t) => t.status === "published").length,
+      draftCount: all.filter((t) => t.status !== "published").length,
+      modules,
+    };
+  });
+  res.json({ tracks });
+});
+
+app.post("/api/admin/content/tracks", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const name = clean(req.body?.name, 120);
+  const slug = clean(req.body?.slug, 60).toLowerCase() || slugify(name);
+  if (!name) return res.status(400).json({ error: "Track name is required" });
+  if (!/^[a-z0-9][a-z0-9-]{0,59}$/.test(slug)) {
+    return res.status(400).json({ error: "Slug must be lowercase letters, numbers or hyphens" });
+  }
+  if (db.techTracks.some((t) => t.slug === slug)) {
+    return res.status(409).json({ error: "A track with this slug already exists" });
+  }
+  const now = new Date().toISOString();
+  const track = {
+    id: `track_${slug}`, slug, name,
+    description: clean(req.body?.description, 1000),
+    order: clampInt(req.body?.order, 0, 1000, db.techTracks.length + 1),
+    createdAt: now, updatedAt: now,
+  };
+  db.techTracks.push(track);
+  await persist("techTracks", track);
+  await addAudit(req, req.user, "content_track_create", slug);
+  res.status(201).json({ track });
+}));
+
+app.patch("/api/admin/content/tracks/:slug", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const track = db.techTracks.find((t) => t.slug === clean(req.params.slug, 60).toLowerCase());
+  if (!track) return res.status(404).json({ error: "Track not found" });
+  if (req.body?.name !== undefined) {
+    const name = clean(req.body.name, 120);
+    if (!name) return res.status(400).json({ error: "Track name cannot be empty" });
+    track.name = name;
+  }
+  if (req.body?.description !== undefined) track.description = clean(req.body.description, 1000);
+  if (req.body?.order !== undefined) track.order = clampInt(req.body.order, 0, 1000, track.order || 0);
+  track.updatedAt = new Date().toISOString();
+  await persist("techTracks", track);
+  await addAudit(req, req.user, "content_track_update", track.slug);
+  res.json({ track });
+}));
+
+app.delete("/api/admin/content/tracks/:slug", requireAuth, requireAdmin, wrap(async (req, res) => {
+  const slug = clean(req.params.slug, 60).toLowerCase();
+  const idx = db.techTracks.findIndex((t) => t.slug === slug);
+  if (idx < 0) return res.status(404).json({ error: "Track not found" });
+  if (db.techTopics.some((t) => t.trackSlug === slug)) {
+    return res.status(409).json({ error: "Delete this track's topics first" });
+  }
+  const [removed] = db.techTracks.splice(idx, 1);
+  await removeDoc("techTracks", removed.id);
+  await addAudit(req, req.user, "content_track_delete", slug);
+  res.json({ ok: true });
+}));
+
+app.post("/api/admin/content/topics", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const body = req.body || {};
+  const title = clean(body.title, 160);
+  let slug = clean(body.slug, 120).toLowerCase();
+  if (slug && !/^[a-z0-9][a-z0-9-]{0,119}$/.test(slug)) {
+    return res.status(400).json({ error: "Slug must be lowercase letters, numbers or hyphens" });
+  }
+  if (slug && techTopicBySlug(slug)) {
+    return res.status(409).json({ error: "A topic with this slug already exists" });
+  }
+  if (!slug) {
+    if (!title) return res.status(400).json({ error: "Title is required (slug is generated from it)" });
+    slug = slugify(title);
+    let suffix = 2;
+    while (techTopicBySlug(slug)) { slug = `${slugify(title)}-${suffix}`; suffix += 1; }
+  }
+  const trackSlug = clean(body.trackSlug, 60).toLowerCase();
+  const siblings = topicsOfTrack(trackSlug);
+  const now = new Date().toISOString();
+  const topic = applyTopicInput({
+    id: `tt_${slug}`, slug, trackSlug, title, summary: "", moduleTitle: "",
+    order: siblings.length ? Math.max(...siblings.map((t) => t.order || 0)) + 1 : 1,
+    minutes: 10, status: "draft",
+    lesson: { what: "", why: "", how: "", codeExample: "" },
+    practice: null, practiceTasks: [], videoUrl: "", videoDurationSec: 0,
+    exam: { passMark: TECH_EXAM_PASS_DEFAULT, durationSec: 600, questions: [] },
+    cheatSheet: { sections: [], code: "" },
+    createdAt: now, updatedAt: now,
+    createdBy: req.user.id, updatedBy: req.user.id,
+  }, body);
+  topic.slug = slug; // slug is fixed at creation
+  const error = validateTopicForSave(topic);
+  if (error) return res.status(400).json({ error });
+  db.techTopics.push(topic);
+  await persist("techTopics", topic);
+  await addAudit(req, req.user, "content_topic_create", slug);
+  res.status(201).json({ topic });
+}));
+
+app.get("/api/admin/content/topics/:slug", requireAuth, requireContentStaff, (req, res) => {
+  const topic = techTopicBySlug(clean(req.params.slug, 120).toLowerCase());
+  if (!topic) return res.status(404).json({ error: "Topic not found" });
+  res.json({ topic });
+});
+
+app.patch("/api/admin/content/topics/:slug", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const topic = techTopicBySlug(clean(req.params.slug, 120).toLowerCase());
+  if (!topic) return res.status(404).json({ error: "Topic not found" });
+  const before = JSON.parse(JSON.stringify(topic));
+  applyTopicInput(topic, req.body || {});
+  topic.slug = before.slug;
+  topic.id = before.id;
+  const error = validateTopicForSave(topic);
+  if (error) {
+    Object.assign(topic, before);
+    return res.status(400).json({ error });
+  }
+  topic.updatedAt = new Date().toISOString();
+  topic.updatedBy = req.user.id;
+  await persist("techTopics", topic);
+  await addAudit(req, req.user, "content_topic_update", topic.slug);
+  res.json({ topic });
+}));
+
+app.delete("/api/admin/content/topics/:slug", requireAuth, requireAdmin, wrap(async (req, res) => {
+  const slug = clean(req.params.slug, 120).toLowerCase();
+  const idx = db.techTopics.findIndex((t) => t.slug === slug);
+  if (idx < 0) return res.status(404).json({ error: "Topic not found" });
+  const [removed] = db.techTopics.splice(idx, 1);
+  await removeDoc("techTopics", removed.id);
+  await addAudit(req, req.user, "content_topic_delete", slug);
+  res.json({ ok: true });
+}));
+
+// Earlier contract alias: set/clear a topic video from the panel.
+app.patch("/api/admin/tech-topics/:slug", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const topic = techTopicBySlug(clean(req.params.slug, 120).toLowerCase());
+  if (!topic) return res.status(404).json({ error: "Topic not found" });
+  const videoUrl = clean(req.body?.videoUrl, 500);
+  if (videoUrl && !parseYouTubeUrl(videoUrl)) {
+    return res.status(400).json({ error: "videoUrl must be a valid YouTube URL or empty" });
+  }
+  topic.videoUrl = videoUrl;
+  if (req.body?.videoDurationSec !== undefined) {
+    topic.videoDurationSec = clampInt(req.body.videoDurationSec, 0, 86400, 0);
+  }
+  topic.updatedAt = new Date().toISOString();
+  topic.updatedBy = req.user.id;
+  await persist("techTopics", topic);
+  await addAudit(req, req.user, "content_topic_video", topic.slug);
+  const { hasVideo, youtubeId } = videoOf(topic);
+  res.json({ slug: topic.slug, hasVideo, youtubeId, videoUrl: topic.videoUrl });
+}));
+
+// ---- Panel: projects -------------------------------------------------------------
+const sanitizeProjectInput = (project, body) => {
+  if (body.trackSlug !== undefined) project.trackSlug = clean(body.trackSlug, 60).toLowerCase();
+  if (body.moduleTitle !== undefined) {
+    project.moduleTitle = body.moduleTitle ? clean(body.moduleTitle, 120) : null;
+  }
+  if (body.kind !== undefined) project.kind = body.kind === "final" ? "final" : "mini";
+  if (body.title !== undefined) project.title = clean(body.title, 200);
+  if (body.brief !== undefined) project.brief = clean(body.brief, 3000);
+  if (body.requirements !== undefined) {
+    project.requirements = (Array.isArray(body.requirements) ? body.requirements : [])
+      .slice(0, 20).map((r) => clean(r, 500)).filter(Boolean);
+  }
+  if (body.status !== undefined) project.status = body.status === "published" ? "published" : "draft";
+  return project;
+};
+const validateProject = (project) => {
+  if (!db.techTracks.some((t) => t.slug === project.trackSlug)) {
+    return `Unknown track: ${project.trackSlug || "(empty)"}`;
+  }
+  if (project.status === "published" && !project.title) return "A title is required to publish";
+  if (project.status === "published" && !project.brief) return "A brief is required to publish";
+  return null;
+};
+
+app.get("/api/admin/content/projects", requireAuth, requireContentStaff, (req, res) => {
+  const projects = [...db.techProjects]
+    .sort((a, b) => a.trackSlug.localeCompare(b.trackSlug) || a.title.localeCompare(b.title))
+    .map((p) => ({ ...p, submissionCount: db.techProjectSubmissions.filter((s) => s.projectId === p.id).length }));
+  res.json({ projects });
+});
+
+app.post("/api/admin/content/projects", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const now = new Date().toISOString();
+  const project = sanitizeProjectInput({
+    id: `tp_${randomUUID().slice(0, 12)}`, trackSlug: "", moduleTitle: null,
+    kind: "mini", title: "", brief: "", requirements: [], status: "draft",
+    createdAt: now, updatedAt: now, createdBy: req.user.id, updatedBy: req.user.id,
+  }, req.body || {});
+  const error = validateProject(project);
+  if (error) return res.status(400).json({ error });
+  db.techProjects.push(project);
+  await persist("techProjects", project);
+  await addAudit(req, req.user, "content_project_create", project.id);
+  res.status(201).json({ project });
+}));
+
+app.patch("/api/admin/content/projects/:id", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const project = db.techProjects.find((p) => p.id === req.params.id);
+  if (!project) return res.status(404).json({ error: "Project not found" });
+  const before = JSON.parse(JSON.stringify(project));
+  sanitizeProjectInput(project, req.body || {});
+  project.id = before.id;
+  const error = validateProject(project);
+  if (error) { Object.assign(project, before); return res.status(400).json({ error }); }
+  project.updatedAt = new Date().toISOString();
+  project.updatedBy = req.user.id;
+  await persist("techProjects", project);
+  await addAudit(req, req.user, "content_project_update", project.id);
+  res.json({ project });
+}));
+
+app.delete("/api/admin/content/projects/:id", requireAuth, requireAdmin, wrap(async (req, res) => {
+  const idx = db.techProjects.findIndex((p) => p.id === req.params.id);
+  if (idx < 0) return res.status(404).json({ error: "Project not found" });
+  const [removed] = db.techProjects.splice(idx, 1);
+  await removeDoc("techProjects", removed.id);
+  await addAudit(req, req.user, "content_project_delete", removed.id);
+  res.json({ ok: true });
+}));
+
+app.get("/api/admin/content/project-submissions", requireAuth, requireContentStaff, (req, res) => {
+  const stateOrder = { pending: 0, "changes-requested": 1, approved: 2 };
+  const submissions = [...db.techProjectSubmissions]
+    .sort((a, b) => (stateOrder[a.state] ?? 3) - (stateOrder[b.state] ?? 3) ||
+      b.createdAt.localeCompare(a.createdAt))
+    .map((s) => {
+      const project = db.techProjects.find((p) => p.id === s.projectId);
+      const author = byId(db.users, s.userId);
+      return {
+        id: s.id, projectId: s.projectId,
+        projectTitle: project ? project.title : s.projectId,
+        trackSlug: project ? project.trackSlug : "",
+        kind: project ? project.kind : "mini",
+        liveUrl: s.liveUrl, githubUrl: s.githubUrl, note: s.note || "",
+        state: s.state, feedback: s.feedback || "",
+        createdAt: s.createdAt, reviewedAt: s.reviewedAt || null,
+        user: author ? { id: author.id, name: author.name, username: author.username, email: author.email } : null,
+      };
+    });
+  res.json({ submissions });
+});
+
+app.patch("/api/admin/content/project-submissions/:id",
+  requireAuth, requireContentStaff, wrap(async (req, res) => {
+    const submission = db.techProjectSubmissions.find((s) => s.id === req.params.id);
+    if (!submission) return res.status(404).json({ error: "Submission not found" });
+    const state = clean(req.body?.state, 40);
+    if (!["approved", "changes-requested"].includes(state)) {
+      return res.status(400).json({ error: "state must be approved or changes-requested" });
+    }
+    submission.state = state;
+    submission.feedback = clean(req.body?.feedback, 2000);
+    submission.reviewedBy = req.user.id;
+    submission.reviewedAt = new Date().toISOString();
+    await persist("techProjectSubmissions", submission);
+    const project = db.techProjects.find((p) => p.id === submission.projectId);
+    const learner = byId(db.users, submission.userId);
+    let certificateCode = null;
+    if (learner && project) {
+      await notify(learner.id, req.user, "project",
+        state === "approved"
+          ? `Your project "${project.title}" was approved 🎉`
+          : `Changes requested on "${project.title}": ${submission.feedback || "see the project page for feedback"}`);
+      if (state === "approved") {
+        const cert = await maybeIssueTechCertificate(learner, project.trackSlug);
+        if (cert) {
+          certificateCode = cert.code;
+          await persist("users", learner);
+        }
+      }
+    }
+    await addAudit(req, req.user, `project_submission_${state}`, submission.projectId);
+    res.json({
+      submission: {
+        id: submission.id, projectId: submission.projectId, state: submission.state,
+        feedback: submission.feedback, reviewedAt: submission.reviewedAt,
+      },
+      certificateCode,
+    });
+  }));
+
+// ---- Panel: doubts -----------------------------------------------------------------
+app.get("/api/admin/content/doubts", requireAuth, requireContentStaff, (req, res) => {
+  const doubts = [...db.techDoubts]
+    .sort((a, b) => (a.status === b.status
+      ? b.createdAt.localeCompare(a.createdAt)
+      : a.status === "open" ? -1 : 1))
+    .map((d) => publicDoubt(d, { withUser: true }));
+  res.json({ doubts });
+});
+
+app.post("/api/admin/content/doubts/:id/answer",
+  requireAuth, requireContentStaff, wrap(async (req, res) => {
+    const doubt = db.techDoubts.find((d) => d.id === req.params.id);
+    if (!doubt) return res.status(404).json({ error: "Doubt not found" });
+    const answer = clean(req.body?.answer, 4000);
+    if (answer.length < 2) return res.status(400).json({ error: "An answer is required" });
+    doubt.answer = answer;
+    doubt.status = "answered";
+    doubt.answeredBy = req.user.id;
+    doubt.answeredByName = req.user.name;
+    doubt.answeredAt = new Date().toISOString();
+    await persist("techDoubts", doubt);
+    await notify(doubt.userId, req.user, "doubt",
+      `Your doubt on "${doubt.topicSlug}" was answered.`);
+    await addAudit(req, req.user, "doubt_answer", doubt.topicSlug);
+    res.json({ doubt: publicDoubt(doubt, { withUser: true }) });
+  }));
+
+// ---- Admin: audit log (admin only) ---------------------------------------------------
+app.get("/api/admin/audit-log", requireAuth, requireAdmin, (req, res) => {
+  const entries = [...db.auditLog]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 100)
+    .map(({ id, userId, userName, email, action, topicSlug, ip, createdAt }) =>
+      ({ id, userId, userName, email, action, topicSlug, ip, createdAt }));
+  res.json({ entries });
+});
 
 // ---- Fallbacks --------------------------------------------------------------------
 app.use("/api", (_req, res) => res.status(404).json({ error: "Not found" }));
