@@ -2438,8 +2438,16 @@ function seedData() {
   // sign in on a production deploy.
   const seedPassword = (known) =>
     IS_PRODUCTION ? `${randomUUID()}-${randomUUID()}` : known;
-  const skill = (name, score, conceptSlug) => ({ name, score, conceptSlug, verified: true });
-  const project = (title, desc, tags, link = "") => ({ title, desc, tags, link });
+  // Fixed verified dates + project ids: demo data must look identical on
+  // every load/restart (review fix), never drift with the clock.
+  const skill = (name, score, conceptSlug) => ({
+    name, score, conceptSlug, verified: true,
+    verifiedAt: "2026-12-18T10:00:00.000Z",
+  });
+  const project = (title, desc, tags, link = "") => ({
+    id: `proj_${title.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+    title, desc, tags, link,
+  });
 
   const users = [
     {
@@ -2449,7 +2457,7 @@ function seedData() {
       targetRole: "Aspiring Full-Stack Developer",
       bio: "Former barista turned builder. I learn in public: one concept, one small project, every day. Currently connecting my frontend to real APIs.",
       location: "Toronto, Canada", avatarColor: "#0ea5a4", verified: true,
-      xp: 860, streak: 12, joinedAt: daysAgo(64),
+      xp: 860, streak: 12, joinedAt: "2026-10-27T09:00:00.000Z",
       following: ["u_sofia", "u_kenji", "u_priya", "u_aisha"],
       savedPostIds: ["p_api_guide"],
       progress: {
@@ -2972,12 +2980,12 @@ function seedData() {
   const mayaCss = byUsernameSeed("maya").verifiedSkills.find((s) => s.name === "CSS Layout");
   if (mayaCss) {
     mayaCss.certificateCode = "KV-DEMO-CSS-2026";
-    mayaCss.verifiedAt = daysAgo(3);
+    mayaCss.verifiedAt = "2026-12-18T10:00:00.000Z";
   }
   const certificates = [
     {
       id: "cert_maya_css", code: "KV-DEMO-CSS-2026", userId: "u_maya",
-      skillName: "CSS Layout", score: 92, level: 1, issuedAt: daysAgo(3),
+      skillName: "CSS Layout", score: 92, level: 1, issuedAt: "2026-12-18T10:00:00.000Z",
       projectTitle: "Neighbourhood Bakery Site", projectLiveUrl: "", projectGithubUrl: "",
     },
   ];
