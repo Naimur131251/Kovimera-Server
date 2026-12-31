@@ -1561,6 +1561,8 @@ const techTopic = (slug, title, moduleTitle, order, minutes, summary, lesson, pr
   practice: practice ? { prompt: practice[0], starterCode: practice[1] } : null,
   practiceTasks: [],
   videoUrl: "", videoDurationSec: 0,
+  videos: { enMan: "", enWoman: "", bnMan: "", bnWoman: "" },
+  captions: { en: "", bn: "" }, scripts: { en: "", bn: "" },
   exam: { passMark: 70, durationSec: Math.max(300, questions.length * 60), questions },
   cheatSheet: {
     sections: cheat[0].map(([heading, items]) => ({ heading, items })),
@@ -3311,6 +3313,8 @@ function publicUser(u, viewer = null) {
     streak: u.streak || 0, joinedAt: u.joinedAt, track: u.track || TRACK_WEB,
     endorsements: u.endorsements || [],
     following: viewer ? (viewer.following || []).includes(u.id) : false,
+    ...((!viewer || viewer.id === u.id) && u.videoPreferences
+      ? { videoPreferences: u.videoPreferences } : {}),
   };
 }
 function authorSummary(u, viewer = null) {
@@ -4161,9 +4165,44 @@ const topicsOfTrack = (trackSlug, { publishedOnly = false } = {}) =>
   db.techTopics
     .filter((t) => t.trackSlug === trackSlug && (!publishedOnly || t.status === "published"))
     .sort((a, b) => (a.order || 0) - (b.order || 0) || a.title.localeCompare(b.title));
+// Lesson video variants: language (en/bn) x voice (man/woman). Each URL is
+// either a YouTube link (unlisted upload) or a direct https .mp4/.webm file.
+// Legacy single videoUrl keeps working as a fallback for older topics.
+const VIDEO_VARIANT_KEYS = ["enMan", "enWoman", "bnMan", "bnWoman"];
+function directVideoUrl(raw) {
+  let url;
+  try { url = new URL(raw); } catch { return ""; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+  return /\.(mp4|webm|m4v)$/i.test(url.pathname) ? raw : "";
+}
+function videoVariant(url) {
+  const cleanUrl = typeof url === "string" ? url.trim() : "";
+  if (!cleanUrl) return { url: "", youtubeId: "", kind: "" };
+  const youtubeId = parseYouTubeUrl(cleanUrl) || "";
+  if (youtubeId) return { url: cleanUrl, youtubeId, kind: "youtube" };
+  if (directVideoUrl(cleanUrl)) return { url: cleanUrl, youtubeId: "", kind: "file" };
+  return { url: cleanUrl, youtubeId: "", kind: "invalid" };
+}
+function videosOf(topic) {
+  const stored = topic.videos && typeof topic.videos === "object" ? topic.videos : {};
+  const out = {};
+  for (const key of VIDEO_VARIANT_KEYS) out[key] = videoVariant(stored[key]);
+  return out;
+}
+const captionsOf = (topic) => ({
+  en: typeof topic.captions?.en === "string" ? topic.captions.en : "",
+  bn: typeof topic.captions?.bn === "string" ? topic.captions.bn : "",
+});
 const videoOf = (topic) => {
-  const youtubeId = topic.videoUrl ? parseYouTubeUrl(topic.videoUrl) || "" : "";
-  return { hasVideo: Boolean(youtubeId), youtubeId };
+  const variants = videosOf(topic);
+  const legacy = videoVariant(topic.videoUrl);
+  const first = VIDEO_VARIANT_KEYS.map((k) => variants[k]).find((v) => v.kind && v.kind !== "invalid")
+    || (legacy.kind && legacy.kind !== "invalid" ? legacy : null);
+  return {
+    hasVideo: Boolean(first),
+    youtubeId: first && first.kind === "youtube" ? first.youtubeId : "",
+    variants,
+  };
 };
 
 function techProgressEntry(user, slug, create = false) {
@@ -4522,6 +4561,42 @@ function applyTopicInput(topic, body) {
   }
   if (body.practiceTasks !== undefined) topic.practiceTasks = sanitizePracticeTasks(body.practiceTasks);
   if (body.videoUrl !== undefined) topic.videoUrl = clean(body.videoUrl, 500);
+  // 4 lesson variants + caption text (SRT/VTT paste) + narration scripts.
+  // Flat aliases (videoUrlBnWoman etc.) are accepted for simple importers.
+  const flatVideo = { enMan: body.videoUrlEnMan, enWoman: body.videoUrlEnWoman,
+    bnMan: body.videoUrlBnMan, bnWoman: body.videoUrlBnWoman };
+  if ((body.videos && typeof body.videos === "object") ||
+      Object.values(flatVideo).some((v) => v !== undefined)) {
+    topic.videos = topic.videos && typeof topic.videos === "object"
+      ? { ...topic.videos } : { enMan: "", enWoman: "", bnMan: "", bnWoman: "" };
+    for (const key of VIDEO_VARIANT_KEYS) {
+      const value = body.videos?.[key] !== undefined ? body.videos[key] : flatVideo[key];
+      // Import objects may carry { url } instead of a bare string.
+      const raw = value && typeof value === "object" ? value.url : value;
+      if (raw !== undefined) topic.videos[key] = clean(raw, 500);
+    }
+  }
+  if (body.captions && typeof body.captions === "object") {
+    topic.captions = { ...captionsOf(topic) };
+    for (const lang of ["en", "bn"]) {
+      if (body.captions[lang] !== undefined) {
+        topic.captions[lang] = typeof body.captions[lang] === "string"
+          ? body.captions[lang].replace(/\r\n/g, "\n").slice(0, 60000) : "";
+      }
+    }
+  }
+  if (body.scripts && typeof body.scripts === "object") {
+    topic.scripts = {
+      en: typeof topic.scripts?.en === "string" ? topic.scripts.en : "",
+      bn: typeof topic.scripts?.bn === "string" ? topic.scripts.bn : "",
+    };
+    for (const lang of ["en", "bn"]) {
+      if (body.scripts[lang] !== undefined) {
+        topic.scripts[lang] = typeof body.scripts[lang] === "string"
+          ? body.scripts[lang].slice(0, 30000) : "";
+      }
+    }
+  }
   if (body.videoDurationSec !== undefined) {
     topic.videoDurationSec = clampInt(body.videoDurationSec, 0, 86400, 0);
   }
@@ -4546,8 +4621,20 @@ function validateTopicForSave(topic) {
   if (!db.techTracks.some((t) => t.slug === topic.trackSlug)) {
     return `Unknown track: ${topic.trackSlug || "(empty)"}`;
   }
-  if (topic.videoUrl && !parseYouTubeUrl(topic.videoUrl)) {
-    return "videoUrl must be a valid YouTube URL or empty";
+  if (topic.videoUrl && videoVariant(topic.videoUrl).kind === "invalid") {
+    return "videoUrl must be a YouTube URL, a direct https .mp4/.webm URL, or empty";
+  }
+  for (const key of VIDEO_VARIANT_KEYS) {
+    const variant = videosOf(topic)[key];
+    if (variant.url && variant.kind === "invalid") {
+      return `videos.${key} must be a YouTube URL, a direct https .mp4/.webm URL, or empty`;
+    }
+  }
+  for (const lang of ["en", "bn"]) {
+    const text = captionsOf(topic)[lang].trim();
+    if (text && !text.includes("-->")) {
+      return `captions.${lang} must be SRT or WebVTT text (with --> time lines), or empty`;
+    }
   }
   if (topic.status !== "published") return null;
   if (!topic.title) return "A title is required to publish";
@@ -4769,6 +4856,14 @@ app.patch("/api/users/me", requireAuth, wrap(async (req, res) => {
       if (key === "name" && !value) return res.status(400).json({ error: "Name cannot be empty" });
       req.user[key] = value;
     }
+  }
+  if (req.body?.videoPreferences && typeof req.body.videoPreferences === "object") {
+    const vp = req.body.videoPreferences;
+    req.user.videoPreferences = {
+      language: vp.language === "en" ? "en" : "bn",
+      voice: vp.voice === "man" ? "man" : "woman",
+      cc: vp.cc !== false,
+    };
   }
   await persist("users", req.user);
   res.json({ user: publicUser(req.user) });
@@ -6931,8 +7026,10 @@ app.get("/api/tech-tracks/:trackSlug/topics/:slug", requireAuth, (req, res) => {
   const resolved = resolveLearnerTopic(req, res);
   if (!resolved) return;
   const { topic, status } = resolved;
-  const { hasVideo, youtubeId } = videoOf(topic);
+  const { hasVideo, youtubeId, variants } = videoOf(topic);
   // Exam answers and cheat-sheet content NEVER leave the server here.
+  // Video variants + captions go only to enrolled, unlocked learners
+  // (resolveLearnerTopic above enforces enrollment + sequential lock).
   res.json({
     topic: {
       slug: topic.slug, title: topic.title, summary: topic.summary || "",
@@ -6940,6 +7037,7 @@ app.get("/api/tech-tracks/:trackSlug/topics/:slug", requireAuth, (req, res) => {
       lesson: topic.lesson, practice: topic.practice || null,
       practiceTasks: practiceTasksOf(topic).map(publicPracticeTask),
       hasVideo, youtubeId, videoUrl: topic.videoUrl || "",
+      videos: variants, captions: captionsOf(topic),
       videoDurationSec: topic.videoDurationSec || 0,
     },
     progress: techProgressPayload(req.user, topic, status),
@@ -7550,6 +7648,8 @@ app.post("/api/admin/content/topics", requireAuth, requireContentStaff, wrap(asy
     minutes: 10, status: "draft",
     lesson: { what: "", why: "", how: "", codeExample: "" },
     practice: null, practiceTasks: [], videoUrl: "", videoDurationSec: 0,
+    videos: { enMan: "", enWoman: "", bnMan: "", bnWoman: "" },
+    captions: { en: "", bn: "" }, scripts: { en: "", bn: "" },
     exam: { passMark: TECH_EXAM_PASS_DEFAULT, durationSec: 600, questions: [] },
     cheatSheet: { sections: [], code: "" },
     createdAt: now, updatedAt: now,
@@ -7603,11 +7703,18 @@ app.delete("/api/admin/content/topics/:slug", requireAuth, requireAdmin, wrap(as
 app.patch("/api/admin/tech-topics/:slug", requireAuth, requireContentStaff, wrap(async (req, res) => {
   const topic = techTopicBySlug(clean(req.params.slug, 120).toLowerCase());
   if (!topic) return res.status(404).json({ error: "Topic not found" });
-  const videoUrl = clean(req.body?.videoUrl, 500);
-  if (videoUrl && !parseYouTubeUrl(videoUrl)) {
-    return res.status(400).json({ error: "videoUrl must be a valid YouTube URL or empty" });
+  const before = JSON.parse(JSON.stringify(topic));
+  applyTopicInput(topic, {
+    ...(req.body?.videoUrl !== undefined ? { videoUrl: req.body.videoUrl } : {}),
+    ...(req.body?.videos !== undefined ? { videos: req.body.videos } : {}),
+    ...(req.body?.captions !== undefined ? { captions: req.body.captions } : {}),
+    ...(req.body?.scripts !== undefined ? { scripts: req.body.scripts } : {}),
+  });
+  const error = validateTopicForSave(topic);
+  if (error) {
+    Object.assign(topic, before);
+    return res.status(400).json({ error });
   }
-  topic.videoUrl = videoUrl;
   if (req.body?.videoDurationSec !== undefined) {
     topic.videoDurationSec = clampInt(req.body.videoDurationSec, 0, 86400, 0);
   }
@@ -7615,8 +7722,63 @@ app.patch("/api/admin/tech-topics/:slug", requireAuth, requireContentStaff, wrap
   topic.updatedBy = req.user.id;
   await persist("techTopics", topic);
   await addAudit(req, req.user, "content_topic_video", topic.slug);
-  const { hasVideo, youtubeId } = videoOf(topic);
-  res.json({ slug: topic.slug, hasVideo, youtubeId, videoUrl: topic.videoUrl });
+  const { hasVideo, youtubeId, variants } = videoOf(topic);
+  res.json({ slug: topic.slug, hasVideo, youtubeId, videoUrl: topic.videoUrl,
+    videos: variants, captions: captionsOf(topic) });
+}));
+
+// ---- Panel: lesson-pack import (admin + moderator) -----------------------------
+// Body: { topics: [ { slug, ...topic fields } ] } — each entry patches the
+// existing topic with that slug (videos/captions/scripts/exam/cheatSheet/
+// lesson/title/...). Unknown slugs are reported, never silently created.
+app.post("/api/admin/content/import", requireAuth, requireContentStaff, wrap(async (req, res) => {
+  const entries = Array.isArray(req.body?.topics) ? req.body.topics
+    : Array.isArray(req.body) ? req.body : null;
+  if (!entries || !entries.length) {
+    return res.status(400).json({ error: "Send { topics: [ { slug, ... } ] } with at least one topic" });
+  }
+  if (entries.length > 50) {
+    return res.status(400).json({ error: "Import at most 50 topics at a time" });
+  }
+  const results = [];
+  for (const entry of entries) {
+    const slug = clean(entry?.slug, 120).toLowerCase();
+    const topic = slug ? techTopicBySlug(slug) : null;
+    if (!topic) {
+      results.push({ slug: slug || "(missing)", ok: false, error: "Topic not found" });
+      continue;
+    }
+    const before = JSON.parse(JSON.stringify(topic));
+    const { slug: _slug, packSlug: _pack, ...fields } = entry;
+    // Import never wipes existing links/captions with empty placeholders:
+    // drop empty video/caption/script values (clear them in the editor).
+    if (fields.videos && typeof fields.videos === "object") {
+      fields.videos = Object.fromEntries(Object.entries(fields.videos)
+        .filter(([, v]) => (typeof v === "string" ? v.trim() : v?.url)));
+    }
+    for (const group of ["captions", "scripts"]) {
+      if (fields[group] && typeof fields[group] === "object") {
+        fields[group] = Object.fromEntries(Object.entries(fields[group])
+          .filter(([, v]) => typeof v === "string" && v.trim()));
+      }
+    }
+    applyTopicInput(topic, fields);
+    topic.slug = before.slug;
+    topic.id = before.id;
+    const error = validateTopicForSave(topic);
+    if (error) {
+      Object.assign(topic, before);
+      results.push({ slug, ok: false, error });
+      continue;
+    }
+    topic.updatedAt = new Date().toISOString();
+    topic.updatedBy = req.user.id;
+    await persist("techTopics", topic);
+    results.push({ slug, ok: true, hasVideo: videoOf(topic).hasVideo });
+  }
+  await addAudit(req, req.user, "content_import",
+    results.map((r) => `${r.slug}:${r.ok ? "ok" : "fail"}`).join(","));
+  res.json({ ok: results.every((r) => r.ok), results });
 }));
 
 // ---- Panel: projects -------------------------------------------------------------
