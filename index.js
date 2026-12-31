@@ -2993,6 +2993,7 @@ function seedData() {
   // Phase 5 user fields (additive): tech progress, revisions, device sessions.
   for (const u of users) {
     u.techProgress = u.techProgress || {};
+    u.enrollments = u.enrollments || [];
     u.techRevisions = u.techRevisions || [];
     u.sessions = u.sessions || [];
   }
@@ -3150,6 +3151,7 @@ async function initData() {
       fill("pushSubscriptions", []);
       // Phase 5 backfill (additive only).
       fill("techProgress", {});
+      fill("enrollments", []);
       fill("techRevisions", []);
       fill("sessions", []);
       if (upgraded && seeded) {
@@ -3516,6 +3518,109 @@ function progressSummary(user) {
     level: user ? levelFromXp(user.xp) : 1,
     nextSlug: currentSlug,
   };
+}
+
+// ---- Two-slot active learning rule -------------------------------------------
+// A learner may have at most 2 ACTIVE selections in total, counting courses
+// (Learn/Concept Map tracks) and technologies (Tech Tracks) together:
+// 2 courses, 2 technologies, or 1 course + 1 technology all fill both slots.
+// A selection frees its slot only when finished (course: every concept done;
+// technology: every published topic passed). There is no drop/abandon —
+// only an admin reset. Progress made before this rule existed counts as an
+// implicit (grandfathered) active selection, so existing learners keep
+// access even above 2, but cannot start anything new until active < 2.
+const MAX_ACTIVE_SELECTIONS = 2;
+const courseKeyOf = (track) =>
+  String(track || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+function courseSelection(user, track) {
+  const concepts = ORDERED_CONCEPTS.filter((c) => c.track === track);
+  const done = concepts.filter((c) => user && (user.progress || {})[c.slug] !== undefined).length;
+  return {
+    kind: "course", key: courseKeyOf(track), title: track,
+    total: concepts.length, done,
+    started: done > 0,
+    completed: concepts.length > 0 && done >= concepts.length,
+  };
+}
+function techSelection(user, track) {
+  const published = topicsOfTrack(track.slug, { publishedOnly: true });
+  const passed = published.filter((t) => {
+    const e = user ? techProgressEntry(user, t.slug) : null;
+    return e && e.examPassed;
+  }).length;
+  const started = published.some((t) => {
+    const e = user ? techProgressEntry(user, t.slug) : null;
+    return e && (e.examPassed || e.videoCompleted || (e.watchedPercent || 0) > 0 ||
+      (e.attempts || 0) > 0 || Object.values(e.practiceDone || {}).some(Boolean));
+  });
+  return {
+    kind: "technology", key: track.slug, title: track.name,
+    total: published.length, done: passed,
+    started, completed: published.length > 0 && passed >= published.length,
+  };
+}
+function allSelections(user) {
+  const explicit = new Map(
+    (user && Array.isArray(user.enrollments) ? user.enrollments : [])
+      .map((e) => [`${e.kind}:${e.key}`, e]));
+  const catalog = [
+    ...TRACKS.map((t) => courseSelection(user, t)),
+    ...techTracksSorted().map((t) => techSelection(user, t)),
+  ];
+  return catalog.map((sel) => {
+    const enrolled = explicit.get(`${sel.kind}:${sel.key}`) || null;
+    const implicit = !enrolled && sel.started;
+    const active = Boolean(enrolled || implicit) && !sel.completed;
+    return {
+      ...sel,
+      enrolled: Boolean(enrolled),
+      implicit,
+      grandfathered: implicit,
+      active,
+      status: sel.completed ? "completed" : active ? "active" : "available",
+      startedAt: enrolled ? enrolled.startedAt || null : null,
+      completedAt: enrolled ? enrolled.completedAt || null : null,
+      percent: sel.total ? Math.round((sel.done / sel.total) * 100) : 0,
+    };
+  });
+}
+function enrollmentPayload(user) {
+  if (!user) return null;
+  const selections = allSelections(user);
+  const active = selections.filter((x) => x.active);
+  return {
+    maxActive: MAX_ACTIVE_SELECTIONS,
+    activeCount: active.length,
+    slotsFree: Math.max(0, MAX_ACTIVE_SELECTIONS - active.length),
+    full: active.length >= MAX_ACTIVE_SELECTIONS,
+    active,
+    completed: selections.filter((x) => x.completed),
+    selections,
+    rule: "You can learn at most 2 things at a time. Courses and technologies count together — 1 course + 1 technology also fills both slots. Finish one to free a slot.",
+  };
+}
+function selectionFor(user, kind, key) {
+  return allSelections(user).find((x) => x.kind === kind && x.key === key) || null;
+}
+function canAccessSelection(user, kind, key) {
+  if (!user) return false;
+  const sel = selectionFor(user, kind, key);
+  return Boolean(sel && (sel.active || sel.completed));
+}
+function enrollmentRequired(res, user, kind, key, title) {
+  const payload = enrollmentPayload(user);
+  res.status(403).json({
+    error: payload && payload.full
+      ? `Your 2 learning slots are full. Finish one active course or technology before starting ${title}.`
+      : `Start ${title} first — tap Start to use one of your 2 learning slots.`,
+    code: "ENROLLMENT_REQUIRED",
+    kind, key, enrollments: payload,
+  });
+  return false;
+}
+function requireSelectionAccess(req, res, kind, key, title) {
+  if (canAccessSelection(req.user, kind, key)) return true;
+  return enrollmentRequired(res, req.user, kind, key, title);
 }
 
 // ---- Phase 2 helpers ---------------------------------------------------------
@@ -4138,6 +4243,9 @@ function resolveLearnerTopic(req, res) {
     });
     return null;
   }
+  const track = db.techTracks.find((t) => t.slug === trackSlug);
+  if (!requireSelectionAccess(req, res, "technology", trackSlug,
+      track ? `${track.name} Track` : "this technology")) return null;
   return { topic, published, index, status, trackSlug };
 }
 
@@ -4534,7 +4642,7 @@ app.post("/api/auth/register", authRateLimit, wrap(async (req, res) => {
     track, endorsements: [], revisions: [], missions: {},
     activity: { [dateKey()]: 1 }, challengeJoined: false,
     reelQuizDone: [], assessmentCooldowns: {}, xpLog: {}, pushSubscriptions: [],
-    techProgress: {}, techRevisions: [], sessions: [],
+    techProgress: {}, techRevisions: [], sessions: [], enrollments: [],
   };
   db.users.push(user);
   await issueAuth(req, res, user, 201);
@@ -4900,7 +5008,11 @@ app.get("/api/concepts", optionalAuth, (req, res) => {
   const current = currentSlug ? CONCEPT_BY_SLUG.get(currentSlug) : null;
   res.json({
     levels: levelsFor(TRACK_WEB),
-    tracks: TRACKS.map((track) => ({ track, levels: levelsFor(track) })),
+    tracks: TRACKS.map((track) => ({
+      track, key: courseKeyOf(track), levels: levelsFor(track),
+      enrollment: req.user ? selectionFor(req.user, "course", courseKeyOf(track)) : null,
+    })),
+    enrollments: enrollmentPayload(req.user),
     concepts: ORDERED_CONCEPTS.map(summarize),
     progress: summary.progress,
     streak: summary.streak, xp: summary.xp, level: summary.level,
@@ -4913,6 +5025,10 @@ app.get("/api/concepts", optionalAuth, (req, res) => {
 app.get("/api/concepts/:slug", optionalAuth, (req, res) => {
   const found = CONCEPT_BY_SLUG.get(req.params.slug);
   if (!found) return res.status(404).json({ error: "Concept not found" });
+  if (!req.user) {
+    return res.status(401).json({ error: "Please log in and start this course to open its lessons.", code: "LOGIN_REQUIRED" });
+  }
+  if (!requireSelectionAccess(req, res, "course", courseKeyOf(found.track), found.track)) return;
   const { statusBySlug } = progressFor(req.user);
   const next = nextConceptInTrack(found);
   res.json({ concept: found, status: statusBySlug[found.slug], nextSlug: next ? next.slug : null });
@@ -4921,6 +5037,7 @@ app.get("/api/concepts/:slug", optionalAuth, (req, res) => {
 app.post("/api/concepts/:slug/complete", requireAuth, wrap(async (req, res) => {
   const found = CONCEPT_BY_SLUG.get(req.params.slug);
   if (!found) return res.status(404).json({ error: "Concept not found" });
+  if (!requireSelectionAccess(req, res, "course", courseKeyOf(found.track), found.track)) return;
   const score = Number(req.body?.score);
   if (!Number.isFinite(score) || score < 0 || score > 100) {
     return res.status(400).json({ error: "Score must be a number between 0 and 100" });
@@ -4943,6 +5060,7 @@ app.post("/api/concepts/:slug/complete", requireAuth, wrap(async (req, res) => {
     progress: summary.progress, streak: summary.streak, xp: summary.xp,
     level: summary.level, nextSlug: next ? next.slug : null,
     unlocked: alreadyDone ? null : (next ? next.slug : null),
+    enrollments: enrollmentPayload(req.user),
   });
 }));
 
@@ -6688,6 +6806,89 @@ app.patch("/api/admin/users/by-username/:username/role",
 
 
 // ---- Phase 5 routes: learner technology tracks -------------------------------
+
+// ---- Enrollments: max 2 active (courses + technologies combined) -------------
+app.get("/api/enrollments", requireAuth, (req, res) => {
+  res.json({ enrollments: enrollmentPayload(req.user) });
+});
+
+app.post("/api/enrollments", requireAuth, wrap(async (req, res) => {
+  const kind = clean(req.body?.kind, 20);
+  let key = clean(req.body?.key, 120).toLowerCase();
+  if (!["course", "technology"].includes(kind) || !key) {
+    return res.status(400).json({ error: "Choose a course or technology to start" });
+  }
+  // Accept a course title as well as its key.
+  if (kind === "course") key = courseKeyOf(key);
+  const sel = selectionFor(req.user, kind, key);
+  if (!sel) return res.status(404).json({ error: kind === "course" ? "Course not found" : "Technology not found" });
+  if (sel.total === 0) {
+    return res.status(409).json({ error: `${sel.title} has no published lessons yet, so it cannot be started.`, code: "NOT_AVAILABLE", enrollments: enrollmentPayload(req.user) });
+  }
+  if (sel.completed) {
+    return res.json({ ok: true, alreadyCompleted: true, selection: sel, enrollments: enrollmentPayload(req.user) });
+  }
+  if (sel.active) {
+    // Already active (explicit or grandfathered from earlier progress):
+    // materialise grandfathered selections so they are visible as enrolled.
+    if (!sel.enrolled) {
+      req.user.enrollments = req.user.enrollments || [];
+      req.user.enrollments.push({ kind, key, startedAt: new Date().toISOString(), completedAt: null, grandfathered: true });
+      await persist("users", req.user);
+    }
+    return res.json({ ok: true, alreadyActive: true, selection: selectionFor(req.user, kind, key), enrollments: enrollmentPayload(req.user) });
+  }
+  const payload = enrollmentPayload(req.user);
+  if (payload.full) {
+    return res.status(409).json({
+      error: `Your 2 learning slots are full (${payload.active.map((a) => a.title).join(" + ")}). Courses and technologies count together, so finish one before starting ${sel.title}.`,
+      code: "ACTIVE_LIMIT",
+      enrollments: payload,
+    });
+  }
+  req.user.enrollments = req.user.enrollments || [];
+  req.user.enrollments.push({ kind, key, startedAt: new Date().toISOString(), completedAt: null });
+  await persist("users", req.user);
+  res.status(201).json({ ok: true, selection: selectionFor(req.user, kind, key), enrollments: enrollmentPayload(req.user) });
+}));
+
+// Admin reset: the only way out of an unfinished selection. Removes the
+// enrollment AND clears that selection's progress so the slot truly frees.
+app.get("/api/admin/users/by-username/:username/enrollments",
+  requireAuth, requireAdmin, (req, res) => {
+    const target = db.users.find((u) => u.username === clean(req.params.username, 40).toLowerCase());
+    if (!target) return res.status(404).json({ error: "User not found" });
+    res.json({ username: target.username, enrollments: enrollmentPayload(target) });
+  });
+app.post("/api/admin/users/by-username/:username/enrollments/reset",
+  requireAuth, requireAdmin, wrap(async (req, res) => {
+    const target = db.users.find((u) => u.username === clean(req.params.username, 40).toLowerCase());
+    if (!target) return res.status(404).json({ error: "User not found" });
+    const kind = clean(req.body?.kind, 20);
+    let key = clean(req.body?.key, 120).toLowerCase();
+    if (kind === "course") key = courseKeyOf(key);
+    const sel = selectionFor(target, kind, key);
+    if (!sel) return res.status(404).json({ error: "Selection not found" });
+    target.enrollments = (target.enrollments || []).filter((e) => !(e.kind === kind && e.key === key));
+    if (kind === "course") {
+      const track = TRACKS.find((t) => courseKeyOf(t) === key);
+      for (const c of ORDERED_CONCEPTS.filter((x) => x.track === track)) {
+        if (target.progress) delete target.progress[c.slug];
+      }
+      target.revisions = (target.revisions || []).filter(
+        (r) => !ORDERED_CONCEPTS.some((c) => c.track === track && c.slug === r.conceptSlug));
+    } else {
+      for (const t of topicsOfTrack(key)) {
+        if (target.techProgress) delete target.techProgress[t.slug];
+      }
+      target.techRevisions = (target.techRevisions || []).filter(
+        (r) => !topicsOfTrack(key).some((t) => t.slug === r.topicSlug));
+    }
+    await persist("users", target);
+    await addAudit(req, req.user, "enrollment_reset", `${target.username}:${kind}:${key}`);
+    res.json({ ok: true, username: target.username, enrollments: enrollmentPayload(target) });
+  }));
+
 app.get("/api/tech-tracks", optionalAuth, (req, res) => {
   const tracks = techTracksSorted().map((track) => {
     const published = topicsOfTrack(track.slug, { publishedOnly: true });
@@ -6717,12 +6918,13 @@ app.get("/api/tech-tracks", optionalAuth, (req, res) => {
     }).length;
     return {
       slug: track.slug, name: track.name, description: track.description || "",
+      enrollment: req.user ? selectionFor(req.user, "technology", track.slug) : null,
       totalTopics: published.length, passedCount,
       percent: published.length ? Math.round((passedCount / published.length) * 100) : 0,
       modules,
     };
   });
-  res.json({ tracks });
+  res.json({ tracks, enrollments: enrollmentPayload(req.user) });
 });
 
 app.get("/api/tech-tracks/:trackSlug/topics/:slug", requireAuth, (req, res) => {
@@ -7187,6 +7389,7 @@ app.post("/api/tech-tracks/:trackSlug/projects/:id/submit", requireAuth, wrap(as
       project.status !== "published") {
     return res.status(404).json({ error: "Project not found" });
   }
+  if (!requireSelectionAccess(req, res, "technology", clean(req.params.trackSlug, 60).toLowerCase(), "this technology")) return;
   const liveUrl = clean(req.body?.liveUrl, 500);
   const githubUrl = clean(req.body?.githubUrl, 500);
   const note = clean(req.body?.note, 2000);
