@@ -2478,6 +2478,66 @@ const CSS_SEED_TOPICS = [
   createdBy: "seed", updatedBy: "seed",
 }));
 
+
+// JavaScript track seed (added 2027-01-02): draft topics only. The lesson-pack
+// import (videos/captions/exam/cheat sheet) publishes them by slug, exactly
+// like HTML/CSS. ensureJsTrack() below adds these to an existing database on
+// boot without touching HTML/CSS topics, progress or enrollments.
+const JS_SEED_TRACK = {
+  id: "track_javascript", slug: "javascript", name: "JavaScript", order: 3,
+  description: "Make web pages react: variables, functions, arrays and objects, the DOM, events, promises, async/await, fetch and modern JavaScript — topic by topic, with an exam and a cheat sheet for each.",
+  createdAt: "2027-01-02T00:00:00.000Z", updatedAt: "2027-01-02T00:00:00.000Z",
+};
+const JS_SEED_TOPICS = [
+  [1, "JavaScript Basics & Setup", "javascript-basics-and-setup", "JavaScript Foundations"],
+  [2, "Variables: let, const, var", "javascript-variables-let-const-var", "JavaScript Foundations"],
+  [3, "Data Types & Type Conversion", "javascript-data-types-and-type-conversion", "JavaScript Foundations"],
+  [4, "JavaScript: Operators & Expressions", "javascript-operators-and-expressions", "JavaScript Foundations"],
+  [5, "Conditions & Ternary", "javascript-conditions-and-ternary", "JavaScript Foundations"],
+  [6, "Loops & Iteration", "javascript-loops-and-iteration", "JavaScript Foundations"],
+  [7, "Functions & Arrow Functions", "javascript-functions-and-arrow-functions", "Functions & Data"],
+  [8, "Scope, Hoisting & Closures", "javascript-scope-hoisting-and-closures", "Functions & Data"],
+  [9, "JavaScript: Strings & String Methods", "javascript-strings-and-string-methods", "Functions & Data"],
+  [10, "Numbers & Math", "javascript-numbers-and-math", "Functions & Data"],
+  [11, "Arrays & Array Methods", "javascript-arrays-and-array-methods", "Functions & Data"],
+  [12, "Objects & Object Methods", "javascript-objects-and-object-methods", "Functions & Data"],
+  [13, "Destructuring & Spread/Rest", "javascript-destructuring-and-spread-rest", "Functions & Data"],
+  [14, "Template Literals", "javascript-template-literals", "Functions & Data"],
+  [15, "DOM Selection & Manipulation", "javascript-dom-selection-and-manipulation", "DOM & Browser"],
+  [16, "Events & Event Delegation", "javascript-events-and-event-delegation", "DOM & Browser"],
+  [17, "Forms & Validation with JavaScript", "javascript-forms-and-validation-with-javascript", "DOM & Browser"],
+  [18, "Timers: setTimeout & setInterval", "javascript-timers-settimeout-and-setinterval", "Async JavaScript"],
+  [19, "Callbacks & Higher-Order Functions", "javascript-callbacks-and-higher-order-functions", "Async JavaScript"],
+  [20, "Promises", "javascript-promises", "Async JavaScript"],
+  [21, "Async/Await", "javascript-async-await", "Async JavaScript"],
+  [22, "Fetch API & JSON", "javascript-fetch-api-and-json", "Async JavaScript"],
+  [23, "Error Handling: try/catch", "javascript-error-handling-try-catch", "Async JavaScript"],
+  [24, "LocalStorage & SessionStorage", "javascript-localstorage-and-sessionstorage", "Browser Tools & Modern JavaScript"],
+  [25, "Dates & Time", "javascript-dates-and-time", "Browser Tools & Modern JavaScript"],
+  [26, "Debugging & DevTools", "javascript-debugging-and-devtools", "Browser Tools & Modern JavaScript"],
+  [27, "ES6+ Features Roundup", "javascript-es6-features-roundup", "Browser Tools & Modern JavaScript"],
+  [28, "Modules: import/export", "javascript-modules-import-export", "Browser Tools & Modern JavaScript"],
+  [29, "Classes & OOP in JavaScript", "javascript-classes-and-oop-in-javascript", "Advanced JavaScript"],
+  [30, "JavaScript: Regular Expressions", "javascript-regular-expressions", "Advanced JavaScript"],
+  [31, "Design Patterns in JavaScript", "javascript-design-patterns-in-javascript", "Advanced JavaScript"],
+  [32, "Functional Programming Basics", "javascript-functional-programming-basics", "Advanced JavaScript"],
+  [33, "Testing JavaScript", "javascript-testing-javascript", "Advanced JavaScript"],
+  [34, "Build Interactive Projects", "javascript-build-interactive-projects", "Projects & Interview"],
+  [35, "JavaScript Interview Topics", "javascript-interview-topics", "Projects & Interview"],
+].map(([order, title, slug, moduleTitle]) => ({
+  id: `tt_${slug}`, trackSlug: "javascript", slug, title, moduleTitle, order,
+  summary: "", minutes: 5, status: "draft",
+  lesson: { what: "", why: "", how: "", codeExample: "" },
+  practice: null, practiceTasks: [],
+  videoUrl: "", videoDurationSec: 0,
+  videos: { enMan: "", enWoman: "", bnMan: "", bnWoman: "" },
+  captions: { en: "", bn: "" }, scripts: { en: "", bn: "" },
+  exam: { passMark: 70, durationSec: 300, questions: [] },
+  cheatSheet: { sections: [], code: "" },
+  createdAt: "2027-01-02T00:00:00.000Z", updatedAt: "2027-01-02T00:00:00.000Z",
+  createdBy: "seed", updatedBy: "seed",
+}));
+
 // ----------------------------------------------------------------------------
 // 3. SEED DATA — fresh demo content. Used in demo mode, and inserted into
 //    MongoDB on first boot when the users collection is empty.
@@ -3060,8 +3120,8 @@ function seedData() {
     reels, reelComments, liveSessions, liveMessages, mentorChats,
     interviewSessions, assessments, certificates,
     // Deep copies so demo-mode panel edits never mutate the seed constants.
-    techTracks: JSON.parse(JSON.stringify([HTML_SEED_TRACK, CSS_SEED_TRACK])),
-    techTopics: JSON.parse(JSON.stringify([...HTML_SEED_TOPICS, ...CSS_SEED_TOPICS])),
+    techTracks: JSON.parse(JSON.stringify([HTML_SEED_TRACK, CSS_SEED_TRACK, JS_SEED_TRACK])),
+    techTopics: JSON.parse(JSON.stringify([...HTML_SEED_TOPICS, ...CSS_SEED_TOPICS, ...JS_SEED_TOPICS])),
     techProjects: JSON.parse(JSON.stringify(HTML_SEED_PROJECTS)),
     techProjectSubmissions: [], techDoubts: [],
     techExamAttempts: [], auditLog: [],
@@ -3120,6 +3180,29 @@ async function ensureCssTrack() {
     }
   }
   if (added) console.log(`[${CONFIG.name}] CSS draft topics added: ${added}.`);
+}
+
+
+// Idempotent JavaScript upgrade for an existing MongoDB: add the JavaScript
+// track and any missing draft topics (by slug) once; never overwrite panel
+// edits, HTML/CSS topics, progress or enrollments. Safe on every boot.
+async function ensureJsTrack() {
+  if (!db.techTracks.some((t) => t.slug === "javascript")) {
+    const track = JSON.parse(JSON.stringify(JS_SEED_TRACK));
+    db.techTracks.push(track);
+    await persist("techTracks", track);
+    console.log(`[${CONFIG.name}] JavaScript technology track added.`);
+  }
+  let added = 0;
+  for (const seedTopic of JS_SEED_TOPICS) {
+    if (!db.techTopics.some((t) => t.slug === seedTopic.slug)) {
+      const topic = JSON.parse(JSON.stringify(seedTopic));
+      db.techTopics.push(topic);
+      await persist("techTopics", topic);
+      added += 1;
+    }
+  }
+  if (added) console.log(`[${CONFIG.name}] JavaScript draft topics added: ${added}.`);
 }
 
 async function initData() {
@@ -3204,6 +3287,7 @@ async function initData() {
       console.log(`[${CONFIG.name}] MongoDB upgraded to Phase 5 technology content.`);
     }
     await ensureCssTrack();
+    await ensureJsTrack();
     // Backfill fields newer phases rely on (only fills what is missing,
     // never overwrites real user data). The demo certificate code is also
     // attached to Maya's seeded CSS Layout skill when Phase 3 was just
