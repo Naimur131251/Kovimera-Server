@@ -2423,6 +2423,61 @@ const HTML_SEED_PROJECTS = [
     status: "published", createdAt: "2026-12-30T00:00:00.000Z", updatedAt: "2026-12-30T00:00:00.000Z", createdBy: "seed", updatedBy: "seed" },
 ];
 
+
+// CSS track seed (added 2027-01-02): draft topics only. The lesson-pack
+// import (videos/captions/exam/cheat sheet) publishes them by slug, exactly
+// like HTML. ensureCssTrack() below adds these to an existing database on
+// boot without touching HTML topics, progress or enrollments.
+const CSS_SEED_TRACK = {
+  id: "track_css", slug: "css", name: "CSS", order: 2,
+  description: "Style every web page: selectors, the box model, flexbox and grid layout, responsive design, variables, animation, modern CSS and accessibility — topic by topic, with an exam and a cheat sheet for each.",
+  createdAt: "2027-01-02T00:00:00.000Z", updatedAt: "2027-01-02T00:00:00.000Z",
+};
+const CSS_SEED_TOPICS = [
+  [1, "Selectors & Syntax", "css-selectors-and-syntax", "CSS Foundations"],
+  [2, "Colors, Units & Values", "css-colors-units-and-values", "CSS Foundations"],
+  [3, "Box Model: Margin, Border, Padding", "css-box-model-margin-border-padding", "CSS Foundations"],
+  [4, "Specificity, Cascade & Inheritance", "css-specificity-cascade-and-inheritance", "CSS Foundations"],
+  [5, "Display: Block, Inline, Inline-Block", "css-display-block-inline-inline-block", "Layout"],
+  [6, "Positioning: Static to Sticky", "css-positioning-static-to-sticky", "Layout"],
+  [7, "Flexbox Layout", "css-flexbox-layout", "Layout"],
+  [8, "CSS Grid Layout", "css-grid-layout", "Layout"],
+  [9, "Typography & Web Fonts", "css-typography-and-web-fonts", "Styling Text & Surfaces"],
+  [10, "Backgrounds & Gradients", "css-backgrounds-and-gradients", "Styling Text & Surfaces"],
+  [11, "Borders, Radius & Shadows", "css-borders-radius-and-shadows", "Styling Text & Surfaces"],
+  [12, "Overflow & Scrolling", "css-overflow-and-scrolling", "Styling Text & Surfaces"],
+  [13, "Responsive Design & Media Queries", "css-responsive-design-and-media-queries", "Responsive Design"],
+  [14, "Mobile-First Design", "css-mobile-first-design", "Responsive Design"],
+  [15, "CSS Variables (Custom Properties)", "css-variables-custom-properties", "Variables, Motion & States"],
+  [16, "Transitions", "css-transitions", "Variables, Motion & States"],
+  [17, "Transforms: 2D & 3D", "css-transforms-2d-and-3d", "Variables, Motion & States"],
+  [18, "Animations & Keyframes", "css-animations-and-keyframes", "Variables, Motion & States"],
+  [19, "Pseudo-classes & Pseudo-elements", "css-pseudo-classes-and-pseudo-elements", "Variables, Motion & States"],
+  [20, "Forms & Inputs Styling", "css-forms-and-inputs-styling", "Variables, Motion & States"],
+  [21, "Tables & Lists Styling", "css-tables-and-lists-styling", "Components & Architecture"],
+  [22, "Images, Object-fit & Aspect Ratio", "css-images-object-fit-and-aspect-ratio", "Components & Architecture"],
+  [23, "CSS Architecture: BEM & Naming", "css-architecture-bem-and-naming", "Components & Architecture"],
+  [24, "Preprocessors: Sass Basics", "css-preprocessors-sass-basics", "Components & Architecture"],
+  [25, "Modern CSS: :has, Container Queries", "css-modern-css-has-container-queries", "Modern & Accessible CSS"],
+  [26, "Dark Mode & prefers-color-scheme", "css-dark-mode-and-prefers-color-scheme", "Modern & Accessible CSS"],
+  [27, "Accessibility: Focus & Contrast", "css-accessibility-focus-and-contrast", "Modern & Accessible CSS"],
+  [28, "Print Styles", "css-print-styles", "Print, Performance & Project"],
+  [29, "CSS Performance & Best Practices", "css-performance-and-best-practices", "Print, Performance & Project"],
+  [30, "Build a Landing Page with CSS", "css-build-a-landing-page-with-css", "Print, Performance & Project"],
+].map(([order, title, slug, moduleTitle]) => ({
+  id: `tt_${slug}`, trackSlug: "css", slug, title, moduleTitle, order,
+  summary: "", minutes: 5, status: "draft",
+  lesson: { what: "", why: "", how: "", codeExample: "" },
+  practice: null, practiceTasks: [],
+  videoUrl: "", videoDurationSec: 0,
+  videos: { enMan: "", enWoman: "", bnMan: "", bnWoman: "" },
+  captions: { en: "", bn: "" }, scripts: { en: "", bn: "" },
+  exam: { passMark: 70, durationSec: 300, questions: [] },
+  cheatSheet: { sections: [], code: "" },
+  createdAt: "2027-01-02T00:00:00.000Z", updatedAt: "2027-01-02T00:00:00.000Z",
+  createdBy: "seed", updatedBy: "seed",
+}));
+
 // ----------------------------------------------------------------------------
 // 3. SEED DATA — fresh demo content. Used in demo mode, and inserted into
 //    MongoDB on first boot when the users collection is empty.
@@ -3005,8 +3060,8 @@ function seedData() {
     reels, reelComments, liveSessions, liveMessages, mentorChats,
     interviewSessions, assessments, certificates,
     // Deep copies so demo-mode panel edits never mutate the seed constants.
-    techTracks: JSON.parse(JSON.stringify([HTML_SEED_TRACK])),
-    techTopics: JSON.parse(JSON.stringify(HTML_SEED_TOPICS)),
+    techTracks: JSON.parse(JSON.stringify([HTML_SEED_TRACK, CSS_SEED_TRACK])),
+    techTopics: JSON.parse(JSON.stringify([...HTML_SEED_TOPICS, ...CSS_SEED_TOPICS])),
     techProjects: JSON.parse(JSON.stringify(HTML_SEED_PROJECTS)),
     techProjectSubmissions: [], techDoubts: [],
     techExamAttempts: [], auditLog: [],
@@ -3042,6 +3097,29 @@ async function removeDoc(collection, id) {
   if (!mongoCollections) return;
   try { await mongoCollections[collection].deleteOne({ _id: id }); }
   catch (err) { console.error(`[mongo] delete ${collection}/${id} failed:`, err.message); }
+}
+
+
+// Idempotent CSS upgrade for an existing MongoDB: add the CSS track and any
+// missing CSS draft topics (by slug) once; never overwrite panel edits,
+// HTML topics, progress or enrollments. Safe on every boot.
+async function ensureCssTrack() {
+  if (!db.techTracks.some((t) => t.slug === "css")) {
+    const track = JSON.parse(JSON.stringify(CSS_SEED_TRACK));
+    db.techTracks.push(track);
+    await persist("techTracks", track);
+    console.log(`[${CONFIG.name}] CSS technology track added.`);
+  }
+  let added = 0;
+  for (const seedTopic of CSS_SEED_TOPICS) {
+    if (!db.techTopics.some((t) => t.slug === seedTopic.slug)) {
+      const topic = JSON.parse(JSON.stringify(seedTopic));
+      db.techTopics.push(topic);
+      await persist("techTopics", topic);
+      added += 1;
+    }
+  }
+  if (added) console.log(`[${CONFIG.name}] CSS draft topics added: ${added}.`);
 }
 
 async function initData() {
@@ -3125,6 +3203,7 @@ async function initData() {
       }
       console.log(`[${CONFIG.name}] MongoDB upgraded to Phase 5 technology content.`);
     }
+    await ensureCssTrack();
     // Backfill fields newer phases rely on (only fills what is missing,
     // never overwrites real user data). The demo certificate code is also
     // attached to Maya's seeded CSS Layout skill when Phase 3 was just
