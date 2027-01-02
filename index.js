@@ -3575,6 +3575,10 @@ function progressFor(user) {
     let currentFound = false;
     for (const c of ORDERED_CONCEPTS.filter((x) => x.track === track)) {
       if (done[c.slug] !== undefined) statusBySlug[c.slug] = "done";
+      else if (isStaff(user)) {
+        if (!currentFound) { currentFound = true; currentByTrack[track] = c.slug; }
+        statusBySlug[c.slug] = "current";
+      }
       else if (!currentFound) {
         currentFound = true;
         currentByTrack[track] = c.slug;
@@ -3671,15 +3675,19 @@ function enrollmentPayload(user) {
   if (!user) return null;
   const selections = allSelections(user);
   const active = selections.filter((x) => x.active);
+  const unlimited = isStaff(user);
   return {
     maxActive: MAX_ACTIVE_SELECTIONS,
+    unlimited,
     activeCount: active.length,
-    slotsFree: Math.max(0, MAX_ACTIVE_SELECTIONS - active.length),
-    full: active.length >= MAX_ACTIVE_SELECTIONS,
+    slotsFree: unlimited ? 99 : Math.max(0, MAX_ACTIVE_SELECTIONS - active.length),
+    full: !unlimited && active.length >= MAX_ACTIVE_SELECTIONS,
     active,
     completed: selections.filter((x) => x.completed),
     selections,
-    rule: "You can learn at most 2 things at a time. Courses and technologies count together — 1 course + 1 technology also fills both slots. Finish one to free a slot.",
+    rule: unlimited
+      ? "Staff account — no learning locks. Open any course or technology."
+      : "You can learn at most 2 things at a time. Courses and technologies count together — 1 course + 1 technology also fills both slots. Finish one to free a slot.",
   };
 }
 function selectionFor(user, kind, key) {
@@ -3687,6 +3695,7 @@ function selectionFor(user, kind, key) {
 }
 function canAccessSelection(user, kind, key) {
   if (!user) return false;
+  if (isStaff(user)) return true;
   const sel = selectionFor(user, kind, key);
   return Boolean(sel && (sel.active || sel.completed));
 }
@@ -4313,6 +4322,7 @@ function practiceState(user, topic) {
 function techStatusFor(user, publishedTopics, index) {
   const entry = user ? techProgressEntry(user, publishedTopics[index].slug) : null;
   if (entry && entry.examPassed) return "passed";
+  if (isStaff(user)) return "current";
   if (index === 0) return "current";
   const prev = user ? techProgressEntry(user, publishedTopics[index - 1].slug) : null;
   return prev && prev.examPassed ? "current" : "locked";
@@ -4320,7 +4330,7 @@ function techStatusFor(user, publishedTopics, index) {
 function techProgressPayload(user, topic, status) {
   const entry = user ? techProgressEntry(user, topic.slug) : null;
   const practice = practiceState(user, topic);
-  const cooldownUntil = entry && entry.cooldownUntil &&
+  const cooldownUntil = !isStaff(user) && entry && entry.cooldownUntil &&
     new Date(entry.cooldownUntil).getTime() > Date.now() ? entry.cooldownUntil : null;
   return {
     status,
@@ -4334,7 +4344,8 @@ function techProgressPayload(user, topic, status) {
     bestScore: entry && entry.bestScore !== undefined ? entry.bestScore : null,
     attempts: entry ? entry.attempts || 0 : 0,
     cooldownUntil,
-    cheatSheetUnlocked: Boolean(entry && entry.examPassed),
+    cheatSheetUnlocked: isStaff(user) || Boolean(entry && entry.examPassed),
+    staffUnlimited: isStaff(user),
     passedAt: entry ? entry.passedAt || null : null,
   };
 }
@@ -4347,13 +4358,15 @@ function resolveLearnerTopic(req, res) {
     res.status(404).json({ error: "Topic not found" });
     return null;
   }
-  if (topic.status !== "published") {
+  if (topic.status !== "published" && !isStaff(req.user)) {
     res.status(403).json({ error: "This topic is not published yet" });
     return null;
   }
   const published = topicsOfTrack(trackSlug, { publishedOnly: true });
   const index = published.findIndex((t) => t.slug === slug);
-  const status = techStatusFor(req.user, published, index);
+  const entry = techProgressEntry(req.user, topic.slug);
+  const status = entry && entry.examPassed ? "passed"
+    : index >= 0 ? techStatusFor(req.user, published, index) : "current";
   if (status === "locked") {
     res.status(403).json({
       error: "This topic is locked. Pass the previous topic first.",
@@ -6576,7 +6589,7 @@ app.get("/api/assessments", requireAuth, (req, res) => {
       questionCount: 10,
       durationMinutes: 15,
       passMark: 70,
-      cooldownUntil: cooldownUntilFor(req.user, level),
+      cooldownUntil: isStaff(req.user) ? null : cooldownUntilFor(req.user, level),
       bestScore: mine.length ? Math.max(...mine.map((a) => a.score)) : null,
       verified: (req.user.verifiedSkills || []).some(
         (s) => s.name === skillName && s.verified),
@@ -6590,7 +6603,7 @@ app.post("/api/assessments/:level/start", requireAuth, wrap(async (req, res) => 
   if (!Number.isInteger(level) || !ASSESSMENT_LEVELS.includes(level)) {
     return res.status(400).json({ error: "level must be between 0 and 5" });
   }
-  const cooldownUntil = cooldownUntilFor(req.user, level);
+  const cooldownUntil = isStaff(req.user) ? null : cooldownUntilFor(req.user, level);
   if (cooldownUntil) {
     return res.status(429).json({
       error: "You are in a cooldown after a failed attempt — revise, then try again",
@@ -6996,7 +7009,7 @@ app.post("/api/enrollments", requireAuth, wrap(async (req, res) => {
   if (kind === "course") key = courseKeyOf(key);
   const sel = selectionFor(req.user, kind, key);
   if (!sel) return res.status(404).json({ error: kind === "course" ? "Course not found" : "Technology not found" });
-  if (sel.total === 0) {
+  if (sel.total === 0 && !isStaff(req.user)) {
     return res.status(409).json({ error: `${sel.title} has no published lessons yet, so it cannot be started.`, code: "NOT_AVAILABLE", enrollments: enrollmentPayload(req.user) });
   }
   if (sel.completed) {
@@ -7066,9 +7079,11 @@ app.post("/api/admin/users/by-username/:username/enrollments/reset",
 app.get("/api/tech-tracks", optionalAuth, (req, res) => {
   const tracks = techTracksSorted().map((track) => {
     const published = topicsOfTrack(track.slug, { publishedOnly: true });
+    const visible = isStaff(req.user) ? topicsOfTrack(track.slug) : published;
     const modules = [];
     const moduleByTitle = new Map();
-    published.forEach((topic, index) => {
+    visible.forEach((topic) => {
+      const index = published.findIndex((t) => t.slug === topic.slug);
       const title = topic.moduleTitle || "Topics";
       if (!moduleByTitle.has(title)) {
         const mod = { title, topics: [] };
@@ -7079,7 +7094,9 @@ app.get("/api/tech-tracks", optionalAuth, (req, res) => {
       moduleByTitle.get(title).topics.push({
         slug: topic.slug, title: topic.title, summary: topic.summary || "",
         order: topic.order, minutes: topic.minutes,
-        status: techStatusFor(req.user, published, index),
+        status: index >= 0 ? techStatusFor(req.user, published, index)
+          : (req.user && techProgressEntry(req.user, topic.slug)?.examPassed ? "passed" : "current"),
+        draft: topic.status !== "published",
         hasVideo: videoOf(topic).hasVideo,
         examPassed: Boolean(entry && entry.examPassed),
         bestScore: entry && entry.bestScore !== undefined ? entry.bestScore : null,
@@ -7185,7 +7202,7 @@ app.post("/api/tech-tracks/:trackSlug/topics/:slug/exam/start",
     if (!resolved) return;
     const { topic, trackSlug } = resolved;
     const entry = techProgressEntry(req.user, topic.slug, true);
-    if (!entry.videoCompleted) {
+    if (!isStaff(req.user) && !entry.videoCompleted) {
       return res.status(403).json({
         error: videoOf(topic).hasVideo
           ? "Finish watching the video before starting the exam"
@@ -7193,14 +7210,14 @@ app.post("/api/tech-tracks/:trackSlug/topics/:slug/exam/start",
       });
     }
     const practice = practiceState(req.user, topic);
-    if (!practice.practiceCompleted) {
+    if (!isStaff(req.user) && !practice.practiceCompleted) {
       return res.status(403).json({
         error: `Complete all practice tasks before the exam (${practice.practiceDoneCount}/${practice.practiceTotal} done)`,
         practiceDoneCount: practice.practiceDoneCount,
         practiceTotal: practice.practiceTotal,
       });
     }
-    if (entry.cooldownUntil && new Date(entry.cooldownUntil).getTime() > Date.now()) {
+    if (!isStaff(req.user) && entry.cooldownUntil && new Date(entry.cooldownUntil).getTime() > Date.now()) {
       return res.status(403).json({
         error: "You are in a cooldown after a failed attempt — revise, then try again",
         cooldownUntil: entry.cooldownUntil,
@@ -7340,7 +7357,7 @@ app.get("/api/tech-tracks/:trackSlug/topics/:slug/cheatsheet",
     if (!resolved) return;
     const { topic } = resolved;
     const entry = techProgressEntry(req.user, topic.slug);
-    if (!entry || !entry.examPassed) {
+    if (!isStaff(req.user) && (!entry || !entry.examPassed)) {
       return res.status(403).json({ error: "Pass the exam to unlock this cheat sheet" });
     }
     const date = new Date().toISOString().slice(0, 10);
@@ -7361,7 +7378,7 @@ app.post("/api/tech-tracks/:trackSlug/topics/:slug/cheatsheet-token",
     if (!resolved) return;
     const { topic } = resolved;
     const entry = techProgressEntry(req.user, topic.slug);
-    if (!entry || !entry.examPassed) {
+    if (!isStaff(req.user) && (!entry || !entry.examPassed)) {
       return res.status(403).json({ error: "Pass the exam to unlock this cheat sheet" });
     }
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
@@ -7398,11 +7415,11 @@ app.get("/api/cheatsheets/:slug", wrap(async (req, res) => {
   }
   const user = byId(db.users, payload.sub);
   const topic = techTopicBySlug(slug);
-  if (!user || !topic || topic.status !== "published") {
+  if (!user || !topic || (topic.status !== "published" && !isStaff(user))) {
     return res.status(404).json({ error: "Cheat sheet not found" });
   }
   const entry = techProgressEntry(user, topic.slug);
-  if (!entry || !entry.examPassed) {
+  if (!isStaff(user) && (!entry || !entry.examPassed)) {
     return res.status(403).json({ error: "Pass the exam to unlock this cheat sheet" });
   }
   const dateStr = new Date().toISOString().slice(0, 10);
@@ -7441,11 +7458,11 @@ app.post("/api/tech-revision/:slug/start", requireAuth, examRateLimit, wrap(asyn
   noStore(res);
   const slug = clean(req.params.slug, 120).toLowerCase();
   const topic = techTopicBySlug(slug);
-  if (!topic || topic.status !== "published") {
+  if (!topic || (topic.status !== "published" && !isStaff(req.user))) {
     return res.status(404).json({ error: "Topic not found" });
   }
   const entry = techProgressEntry(req.user, slug);
-  if (!entry || !entry.examPassed) {
+  if (!isStaff(req.user) && (!entry || !entry.examPassed)) {
     return res.status(403).json({ error: "Pass the topic exam before revising it" });
   }
   // Early revision is allowed; the due list still follows the 1/3/7/30 schedule.
@@ -7554,7 +7571,7 @@ app.post("/api/tech-revision/:slug/submit", requireAuth, examRateLimit, wrap(asy
 app.get("/api/tech-tracks/:trackSlug/projects", requireAuth, (req, res) => {
   const trackSlug = clean(req.params.trackSlug, 60).toLowerCase();
   const projects = db.techProjects
-    .filter((p) => p.trackSlug === trackSlug && p.status === "published")
+    .filter((p) => p.trackSlug === trackSlug && (p.status === "published" || isStaff(req.user)))
     .sort((a, b) => (a.kind === b.kind ? a.title.localeCompare(b.title) : a.kind === "mini" ? -1 : 1))
     .map((p) => publicProject(p, req.user));
   res.json({ projects });
@@ -7563,7 +7580,7 @@ app.get("/api/tech-tracks/:trackSlug/projects", requireAuth, (req, res) => {
 app.post("/api/tech-tracks/:trackSlug/projects/:id/submit", requireAuth, wrap(async (req, res) => {
   const project = db.techProjects.find((p) => p.id === req.params.id);
   if (!project || project.trackSlug !== clean(req.params.trackSlug, 60).toLowerCase() ||
-      project.status !== "published") {
+      (project.status !== "published" && !isStaff(req.user))) {
     return res.status(404).json({ error: "Project not found" });
   }
   if (!requireSelectionAccess(req, res, "technology", clean(req.params.trackSlug, 60).toLowerCase(), "this technology")) return;
